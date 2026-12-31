@@ -11,7 +11,7 @@
   - 使用 Minato 字段投影降低统计、清理与同步摘要查询开销；
   - 暴露 `ctx.imageGallery` 服务供其他插件直接入库与查询。
 - **隐私与鉴权安全**：不暴露公开静态图片目录；有 `@koishijs/plugin-server` 时通过 Console RPC 签发窗口分桶短期 HMAC 签名 URL（支持 `ETag`/`304` 浏览器缓存与 `?download=1` 附件下载，页面久置过期自动重签恢复），无 `server` 时自动降级 RPC base64 预览。
-- **控制台高效管理**（`/image-gallery`）：自适应深浅色主题、人像友好裁剪与完整原图切换、三档网格密度（本地持久化）、多维筛选与点击 `#tag` 筛选、上传按钮与拖拽/粘贴上传（`⌘V` / `Ctrl+V`；macOS Koishi 桌面端自动弹出拖放/粘贴引导）、批量导出到本机目录（macOS 桌面端单张/批量下载自动写入 `~/Downloads/koishi-image-gallery`）与浏览器 `.zip` 打包下载、灯箱快捷键（`←`/`→` 切换、`F` 收藏、`Esc` 关闭）及手动清理过期图片。
+- **控制台高效管理**（`/image-gallery`）：自适应深浅色主题、人像友好裁剪与完整原图切换、三档网格密度（本地持久化）、多维筛选与点击 `#tag` 筛选、上传按钮与拖拽/粘贴上传（`⌘V` / `Ctrl+V`；macOS Koishi 桌面端自动弹出拖放/粘贴引导）、批量导出到本机目录（默认 `~/Downloads/koishi-image-gallery`，支持在 `advanced.exportDir` 自定义目录）与浏览器 `.zip` 打包下载、灯箱快捷键（`←`/`→` 切换、`F` 收藏、`Esc` 关闭）及手动清理过期图片。
 - **可选多目标外部同步**：每个同步目标可独立配置过滤规则（例如本地全量留存，外部只推指定 QQ 群）：
   - `koishi-gallery`：完全兼容 `/api/koishi/publish` 协议，支持从 `legacyDataDir` 读取旧版 `gallery-upload.json` 并无损导入 `gallery-outbox/`。
   - `webhook`：通用 HTTP/HTTPS 推送（支持 `multipart` 和 `binary`、自定义鉴权头、JSON URL 提取路径）。

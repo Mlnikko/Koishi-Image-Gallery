@@ -155,7 +155,27 @@ function isExistingDir(dirPath) {
   }
 }
 
-function resolveExportRoot({ dataDir, destination = 'downloads', homeDir = os.homedir() }) {
+function resolveUserDir(rawPath, baseDir, homeDir = os.homedir()) {
+  if (typeof rawPath !== 'string') return '';
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('\0')) return '';
+  if (trimmed === '~' && homeDir) return path.resolve(homeDir);
+  if (/^~[\\/]/.test(trimmed) && homeDir) {
+    return path.resolve(homeDir, trimmed.slice(2));
+  }
+  return path.resolve(baseDir, trimmed);
+}
+
+function resolveExportRoot({ dataDir, exportDir = '', destination = 'downloads', homeDir = os.homedir() }) {
+  if (destination !== 'data' && typeof exportDir === 'string' && exportDir.trim()) {
+    const customRoot = resolveUserDir(exportDir, dataDir, homeDir);
+    if (customRoot) {
+      return {
+        root: customRoot,
+        mode: 'custom',
+      };
+    }
+  }
   if (destination === 'downloads' && homeDir) {
     const downloadsDir = path.join(homeDir, 'Downloads');
     if (isExistingDir(downloadsDir)) {
@@ -244,18 +264,24 @@ function exportImagesToLocal({
   images,
   storage,
   dataDir,
+  exportDir = '',
   destination = 'downloads',
   single = false,
   now = Date.now,
   homeDir = os.homedir(),
 }) {
-  const target = resolveExportRoot({ dataDir, destination, homeDir });
+  const target = resolveExportRoot({ dataDir, exportDir, destination, homeDir });
   try {
     return runExportAttempt({ images, storage, root: target.root, mode: target.mode, single, now });
   } catch (err) {
-    if (target.mode === 'downloads' && (err?.code === 'EPERM' || err?.code === 'EACCES')) {
-      const fallbackRoot = path.resolve(dataDir, 'exports');
-      return runExportAttempt({ images, storage, root: fallbackRoot, mode: 'data-fallback', single, now });
+    if (err?.code === 'EPERM' || err?.code === 'EACCES') {
+      if (target.mode === 'downloads') {
+        const fallbackRoot = path.resolve(dataDir, 'exports');
+        return runExportAttempt({ images, storage, root: fallbackRoot, mode: 'data-fallback', single, now });
+      }
+      if (target.mode === 'custom') {
+        throw new Error(`无法写入导出目录「${target.root}」，请检查目录权限`);
+      }
     }
     throw err;
   }
@@ -267,6 +293,7 @@ module.exports = {
   sanitizeZipEntryName,
   buildStoreZip,
   formatBatchDirName,
+  resolveUserDir,
   resolveExportRoot,
   exportImagesToLocal,
 };

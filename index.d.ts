@@ -89,6 +89,7 @@ export interface ConsoleConfig {
 
 export interface GalleryAdvancedConfig {
   dataDir?: string;
+  exportDir?: string;
   maxImageSizeMb?: number;
   deduplicate?: boolean;
   protectFavorites?: boolean;
@@ -106,6 +107,7 @@ export interface Config {
   advanced?: GalleryAdvancedConfig;
   // Backward-compatible flat fields for programmatic callers and legacy YAML.
   dataDir?: string;
+  exportDir?: string;
   maxImageSizeMb?: number;
   deduplicate?: boolean;
   protectFavorites?: boolean;

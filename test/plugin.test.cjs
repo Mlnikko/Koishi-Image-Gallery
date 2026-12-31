@@ -159,6 +159,7 @@ test('config schema collapses advanced sections and normalizes both new and lega
   assert.equal(defaults.maxStorageMb, 0);
   assert.deepEqual(defaults.syncTargets, []);
   assert.equal(defaults.advanced.dataDir, 'data/image-gallery');
+  assert.equal(defaults.advanced.exportDir, '');
   assert.equal(defaults.advanced.pageSize, 36);
 
   const schemaJson = Config.toJSON();
@@ -175,6 +176,7 @@ test('config schema collapses advanced sections and normalizes both new and lega
     maxStorageMb: 500,
     advanced: {
       dataDir: 'custom-gallery',
+      exportDir: 'custom-exports',
       maxImageSizeMb: 12,
       deduplicate: false,
       protectFavorites: false,
@@ -192,6 +194,10 @@ test('config schema collapses advanced sections and normalizes both new and lega
   assert.equal(next.protectFavorites, false);
   assert.equal(next.maxImageSizeMb, 12);
   assert.equal(next.dataDir, path.resolve('/app', 'custom-gallery'));
+  assert.equal(next.exportDir, path.resolve('/app', 'custom-exports'));
+
+  const tildeCfg = normalizeConfig({ advanced: { exportDir: '~/Pictures/Koishi' } }, '/app');
+  assert.equal(tildeCfg.exportDir, path.resolve(os.homedir(), 'Pictures', 'Koishi'));
 
   const legacy = normalizeConfig({
     dataDir: 'legacy-dir',

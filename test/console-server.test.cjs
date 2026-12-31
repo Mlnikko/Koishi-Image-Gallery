@@ -36,7 +36,7 @@ test('signed media route enforces HMAC and expiration, supports download, and Co
   const app = new App();
   app.baseDir = dir;
   app.plugin(MemoryDriver);
-  const serverFork = app.plugin(Server, { host: '127.0.0.1', port, maxPort: port + 20 });
+  const serverFork = app.plugin(Server, { host: '127.0.0.1', port, maxPort: Math.min(65535, port + 20) });
   extendGalleryModels(app);
 
   const listeners = new Map();
@@ -293,7 +293,11 @@ test('export module builds valid STORE ZIPs, safely resolves export roots, and c
   assert.deepEqual(parsed[0].data, sampleA);
   assert.deepEqual(parsed[1].data, sampleB);
 
-  // resolveExportRoot only allows downloads or data dir
+  // resolveExportRoot supports custom exportDir (including ~) and otherwise only allows downloads or data dir
+  assert.deepEqual(resolveExportRoot({ dataDir, exportDir: '~/CustomGallery', destination: 'downloads', homeDir: fakeHome }), {
+    root: path.join(fakeHome, 'CustomGallery'),
+    mode: 'custom',
+  });
   assert.deepEqual(resolveExportRoot({ dataDir, destination: 'downloads', homeDir: fakeHome }), {
     root: path.join(fakeHome, 'Downloads', 'koishi-image-gallery'),
     mode: 'downloads',
@@ -308,7 +312,7 @@ test('export module builds valid STORE ZIPs, safely resolves export roots, and c
   const app = new App();
   app.baseDir = dir;
   app.plugin(MemoryDriver);
-  const serverFork = app.plugin(Server, { host: '127.0.0.1', port, maxPort: port + 20 });
+  const serverFork = app.plugin(Server, { host: '127.0.0.1', port, maxPort: Math.min(65535, port + 20) });
   extendGalleryModels(app);
 
   const listeners = new Map();
@@ -382,6 +386,24 @@ test('export module builds valid STORE ZIPs, safely resolves export roots, and c
   });
   assert.equal(rpcSingle.exportedCount, 1);
   assert.ok(rpcSingle.filePath && fs.existsSync(rpcSingle.filePath));
+
+  // RPC export-local respects configured advanced.exportDir (and ignores client destination when custom path is set)
+  const customDir = path.join(dir, 'custom-exports');
+  const prevExportDir = config.exportDir;
+  config.exportDir = customDir;
+  try {
+    const rpcCustom = await listeners.get('image-gallery/export-local').callback({
+      ids: [img1.id],
+      destination: 'downloads',
+      single: true,
+    });
+    assert.equal(rpcCustom.destinationMode, 'custom');
+    assert.equal(rpcCustom.exportDir, customDir);
+    assert.ok(rpcCustom.filePath.startsWith(customDir + path.sep));
+    assert.deepEqual(fs.readFileSync(rpcCustom.filePath), sampleA);
+  } finally {
+    config.exportDir = prevExportDir;
+  }
 
   // RPC export-zip (server URL ticket mode)
   const zipMeta = await listeners.get('image-gallery/export-zip').callback({ ids: [img1.id, img2.id] });

@@ -1,6 +1,7 @@
 'use strict';
 const path = require('node:path');
 const { Schema } = require('koishi');
+const { resolveUserDir } = require('./export.cjs');
 
 const DEFAULT_DATA_DIR = 'data/image-gallery';
 const DEFAULT_MAX_IMAGE_SIZE_MB = 20;
@@ -105,6 +106,8 @@ const Config = Schema.intersect([
     advanced: Schema.object({
       dataDir: Schema.string().default(DEFAULT_DATA_DIR)
         .description('本地画廊图片存储目录，相对路径从 Koishi 实例目录解析。'),
+      exportDir: Schema.string().default('')
+        .description('手动下载与批量导出到本地的目标目录（留空默认保存到系统「下载/koishi-image-gallery」，支持 ~ 与相对路径）。'),
       maxImageSizeMb: Schema.number().min(1).max(100).default(DEFAULT_MAX_IMAGE_SIZE_MB)
         .description('单张图片体积上限（MB）。'),
       deduplicate: Schema.boolean().default(true)
@@ -164,12 +167,14 @@ function normalizeConfig(raw = {}, baseDir = process.cwd()) {
   const consoleRaw = raw.console && typeof raw.console === 'object' ? raw.console : {};
 
   const dataDirRaw = pickNonEmptyString(raw.dataDir, adv.dataDir) || DEFAULT_DATA_DIR;
+  const exportDir = resolveUserDir(pickNonEmptyString(raw.exportDir, adv.exportDir), baseDir);
   const maxImageSizeMb = clampNumber(raw.maxImageSizeMb ?? adv.maxImageSizeMb, DEFAULT_MAX_IMAGE_SIZE_MB, 1, 100);
   const captureProvidersRaw = captureRaw.providers !== undefined ? captureRaw.providers : adv.captureProviders;
 
   return {
     baseDir,
     dataDir: path.resolve(baseDir, dataDirRaw),
+    exportDir,
     maxImageSizeMb,
     maxImageBytes: Math.floor(maxImageSizeMb * 1024 * 1024),
     deduplicate: (raw.deduplicate ?? adv.deduplicate) !== false,

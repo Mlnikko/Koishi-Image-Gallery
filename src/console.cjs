@@ -382,6 +382,7 @@ function registerConsole(ctx, {
         images,
         storage,
         dataDir: storage.dataDir,
+        exportDir: config.exportDir || '',
         destination,
         single,
         now,
