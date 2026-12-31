@@ -33,7 +33,7 @@ async function mountGallery({ listResponse, rpcHandlers = {}, storeInit = {}, ex
       children = props;
       props = {};
     }
-    if (children && typeof children === 'object' && !Array.isArray(children)) {
+    if (children && typeof children === 'object' && !Array.isArray(children) && !('type' in children)) {
       children = Object.values(children).flatMap(slot => (typeof slot === 'function' ? slot() : slot));
     }
     return { type, props: props || {}, children };
@@ -211,21 +211,29 @@ test('registers /image-gallery page, shows sync failure panel and filterSummary,
   assert.ok(nodesOf(tree).some(n => Array.isArray(n.props?.class) && n.props.class.includes('ig-badge')), 'uses theme-aware ig-badge pills');
   assert.equal(nodesOf(tree).some(n => n.type === 'main'), false, 'avoids nested <main> inside k-layout');
 
-  // Toggle favorite-only filter pill button
-  const favFilterBtn = nodesOf(tree).find(n => n.type === 'button' && textOf(n).includes('仅看收藏'));
+  // Toggle favorite segmented filter ("收藏" -> "全部")
+  const favFilterBtn = nodesOf(tree).find(n => n.type === 'button' && textOf(n).includes('收藏') && n.props.title !== '收藏' && n.props['aria-pressed'] !== undefined);
   assert.ok(favFilterBtn);
   favFilterBtn.props.onClick();
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(calls.some(c => c.name === 'image-gallery/list' && c.payload.favorite === true), true);
-  // Restore favorite-only filter
-  nodesOf(render()).find(n => n.type === 'button' && textOf(n).includes('仅看收藏')).props.onClick();
+  // Restore all via "全部" segment
+  nodesOf(render()).find(n => n.type === 'button' && textOf(n).trim() === '全部').props.onClick();
   await new Promise(resolve => setTimeout(resolve, 10));
 
-  // Toggle fitMode & verify persisted preference
-  const fitBtn = nodesOf(tree).find(n => isBtn(n) && textOf(n).trim() === '完整原图');
+  // Toggle filter drawer open and verify provider select uses friendly labels
+  nodesOf(render()).find(n => isBtn(n) && textOf(n).includes('筛选')).props.onClick();
+  assert.ok(textOf(render()).includes('ChatGPT'));
+
+  // Toggle fitMode & density segmented control -> verify persisted preference
+  const fitBtn = nodesOf(render()).find(n => isBtn(n) && textOf(n).trim() === '完整原图');
   assert.ok(fitBtn);
   fitBtn.props.onClick();
   assert.equal(JSON.parse(localData.get('koishi-image-gallery:prefs')).fitMode, 'contain');
+  const compactBtn = nodesOf(render()).find(n => n.type === 'button' && textOf(n).trim() === '紧凑');
+  assert.ok(compactBtn);
+  compactBtn.props.onClick();
+  assert.equal(JSON.parse(localData.get('koishi-image-gallery:prefs')).density, 'compact');
 
   // Toggle favorite on card
   const favBtn = nodesOf(render()).find(n => n.type === 'button' && n.props.title === '收藏');
@@ -241,17 +249,25 @@ test('registers /image-gallery page, shows sync failure panel and filterSummary,
   assert.equal(calls.some(c => c.name === 'image-gallery/media-url' && c.payload.id === 'img1'), true);
   assert.match(nodesOf(render()).find(n => n.type === 'img').props.src, /sig=resigned/);
 
-  // Retry all failed from sync panel
+  // Retry all failed from sync drawer (auto-opened because failed > 0)
   const retryAllBtn = nodesOf(render()).find(n => isBtn(n) && textOf(n).includes('重试全部失败'));
   assert.ok(retryAllBtn);
   await retryAllBtn.props.onClick();
   assert.equal(calls.some(c => c.name === 'image-gallery/sync-action' && c.payload.action === 'retry-all-failed'), true);
 
+  // Sync pill toggles drawer collapsed/open
+  const syncPill = nodesOf(render()).find(n => n.type === 'button' && Array.isArray(n.props?.class) && n.props.class.includes('ig-sync-pill'));
+  assert.ok(syncPill);
+  syncPill.props.onClick();
+  assert.equal(textOf(render()).includes('重试全部失败'), false);
+  nodesOf(render()).find(n => n.type === 'button' && Array.isArray(n.props?.class) && n.props.class.includes('ig-sync-pill')).props.onClick();
+  assert.ok(textOf(render()).includes('重试全部失败'));
+
   // Open lightbox & toggle favorite with F key
-  const thumbWrap = nodesOf(render()).find(n => n.props.class === 'ig-thumb-wrap');
+  const thumbWrap = nodesOf(render()).find(n => n.props?.class === 'ig-thumb-wrap');
   thumbWrap.props.onClick();
   const modalTree = render();
-  assert.ok(nodesOf(modalTree).some(n => n.props.role === 'dialog'));
+  assert.ok(nodesOf(modalTree).some(n => n.props?.role === 'dialog'));
   assert.ok(textOf(modalTree).includes('1 / 1'));
   const prevUpdates = calls.filter(c => c.name === 'image-gallery/update').length;
   keyListeners.get('keydown')({ key: 'f', target: { tagName: 'div' } });
@@ -302,12 +318,13 @@ test('click tag filters list, stale concurrent responses are ignored, and empty 
     },
   });
 
-  // Click #portrait tag -> triggers req #2 (slow)
+  // Click #portrait tag -> triggers req #2 (slow), active chip appears
   const tagBtn = nodesOf(render()).find(n => n.type === 'button' && textOf(n).trim() === '#portrait');
   assert.ok(tagBtn);
   tagBtn.props.onClick({ stopPropagation: () => {} });
+  assert.ok(nodesOf(render()).some(n => n.type === 'button' && n.props['aria-label'] === '移除筛选 #portrait'));
   // Trigger req #3 (fast empty result) via reset/refresh
-  const refreshBtn = nodesOf(render()).find(n => isBtn(n) && textOf(n).includes('刷新'));
+  const refreshBtn = nodesOf(render()).find(n => isBtn(n) && (n.props?.['aria-label'] === '刷新' || textOf(n).includes('刷新')));
   await refreshBtn.props.onClick();
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok(textOf(render()).includes('没有符合当前筛选条件的图片'));
@@ -497,8 +514,22 @@ test('routes single download and batch export to local export RPC on macOS Koish
   );
 
   // Regular browser batch mode shows ZIP download and local export
-  const browser = await mountGallery();
+  const browser = await mountGallery({
+    listResponse: {
+      items: [{
+        id: 'capless1', provider: 'manual', source: 'console-upload',
+        width: 640, height: 640, size: 102400, ext: 'png', mime: 'image/png',
+        prompt: '', caption: '', tags: [], favorite: false, createdAt: Date.now(),
+        mediaUrl: '/m-capless', downloadUrl: '/d-capless', syncs: [],
+      }],
+      total: 1, page: 1, pageSize: 36, mediaMode: 'server',
+      facets: { providers: ['manual'], sources: ['console-upload'], platforms: [], channels: [], tags: [] },
+      stats: { totalImages: 1, totalBytes: 102400, favoriteCount: 0, syncCounts: { pending: 0, synced: 0, failed: 0, ignored: 0 } },
+      syncTargets: [],
+    },
+  });
   t.after(() => browser.unmount());
+  assert.equal(textOf(browser.render()).includes('无说明'), false);
   nodesOf(browser.render()).find(n => isBtn(n) && textOf(n).trim() === '批量操作').props.onClick();
   const zipBtn = nodesOf(browser.render()).find(n => isBtn(n) && textOf(n).includes('打包下载全部 (1)'));
   assert.ok(zipBtn);
