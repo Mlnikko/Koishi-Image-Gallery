@@ -1,0 +1,109 @@
+name: Test and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test-and-pack:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node-version: [20, 22]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          package-manager-cache: false
+      - if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22 && startsWith(github.ref, 'refs/tags/')
+        name: Check release tag and lockfile version
+        shell: bash
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          LOCK_VERSION="$(node -p "require('./package-lock.json').version")"
+          LOCK_ROOT_VERSION="$(node -p "require('./package-lock.json').packages[''].version")"
+          test "$GITHUB_REF_NAME" = "v$VERSION"
+          test "$VERSION" = "$LOCK_VERSION"
+          test "$VERSION" = "$LOCK_ROOT_VERSION"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - if: matrix.os == 'ubuntu-latest' && matrix.node-version == 20
+        name: Check plugin against the minimum supported Koishi
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund koishi@4.18.0
+          node --test test/plugin.test.cjs test/storage.test.cjs test/sync-targets.test.cjs
+      - if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
+        name: Verify the installable tarball and TypeScript consumer
+        run: npm run check:package -- "$RUNNER_TEMP/package"
+      - if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-gallery-package
+          path: ${{ runner.temp }}/package/*.tgz
+          if-no-files-found: error
+
+  npm-publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test-and-pack
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-gallery-package
+          path: ${{ runner.temp }}/package
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm install --global npm@11.21.2 --ignore-scripts --no-audit --no-fund
+      - name: Publish once and verify npm integrity
+        run: node scripts/release.cjs npm "$RUNNER_TEMP/package"
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  github-release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: npm-publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-gallery-package
+          path: ${{ runner.temp }}/package
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Create release and compare the downloaded asset with npm and CI
+        run: node scripts/release.cjs github "$RUNNER_TEMP/package"
+        env:
+          GH_TOKEN: ${{ github.token }}

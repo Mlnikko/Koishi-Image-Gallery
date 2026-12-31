@@ -1,0 +1,332 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const source = fs.readFileSync(path.join(__dirname, '../client/index.js'), 'utf8')
+  .replace(/^import \{([^}]+)\} from '([^']+)';$/gm, (_, names, mod) => `const {${names}} = imports[${JSON.stringify(mod)}];`)
+  .replace(/^export default /m, 'globalThis.activate = ');
+
+const nodesOf = node => !node || typeof node !== 'object' ? [] : Array.isArray(node)
+  ? node.flatMap(nodesOf) : [node, ...nodesOf(node.children)];
+const textOf = node => !node ? '' : typeof node === 'string' ? node : Array.isArray(node)
+  ? node.map(textOf).join(' ') : textOf(node.children);
+const isBtn = node => node && (node.type === 'button' || node.type === 'el-button');
+
+async function mountGallery({ listResponse, rpcHandlers = {}, storeInit = {}, existingStyle = null, prefs = {} } = {}) {
+  const pages = new Map();
+  const mounted = [];
+  const unmounted = [];
+  const watchers = [];
+  const calls = [];
+  const revoked = [];
+  const keyListeners = new Map();
+  const localData = new Map(Object.entries(prefs));
+  let blobCount = 0;
+
+  const h = (type, props, children) => {
+    if (children === undefined && (typeof props !== 'object' || props === null || Array.isArray(props))) {
+      children = props;
+      props = {};
+    }
+    if (children && typeof children === 'object' && !Array.isArray(children)) {
+      children = Object.values(children).flatMap(slot => (typeof slot === 'function' ? slot() : slot));
+    }
+    return { type, props: props || {}, children };
+  };
+
+  const defaultList = listResponse || {
+    items: [
+      {
+        id: 'img1',
+        provider: 'chatgpt',
+        source: 'coser',
+        platform: 'qq',
+        channelId: 'group-a',
+        isDirect: false,
+        width: 1024,
+        height: 768,
+        size: 204800,
+        ext: 'png',
+        mime: 'image/png',
+        prompt: 'a scenic sunrise',
+        caption: 'sunrise caption',
+        tags: ['art'],
+        favorite: false,
+        createdAt: Date.UTC(2026, 11, 31, 10, 0, 0),
+        mediaUrl: '/image-gallery/media/img1?exp=9999999999&sig=ok',
+        downloadUrl: '/image-gallery/media/img1?exp=9999999999&sig=ok&download=1',
+        syncs: [
+          { id: 'img1:t1', imageId: 'img1', targetId: 't1', status: 'failed', lastError: 'HTTP 401', httpStatus: 401 },
+        ],
+      },
+    ],
+    total: 1,
+    page: 1,
+    pageSize: 36,
+    mediaMode: 'server',
+    retentionConfigured: true,
+    facets: { providers: ['chatgpt'], sources: ['coser'], platforms: ['qq'], channels: ['group-a'], tags: ['art'] },
+    stats: { totalImages: 1, totalBytes: 204800, favoriteCount: 0, syncCounts: { pending: 0, synced: 0, failed: 1, ignored: 0 } },
+    syncTargets: [
+      {
+        id: 't1',
+        name: '我的站点',
+        type: 'koishi-gallery',
+        enabled: true,
+        configError: '',
+        endpoint: 'https://g.invalid/api/koishi/publish',
+        filterSummary: '仅群聊 · qq · 频道 group-a',
+        counts: { pending: 0, synced: 0, failed: 1, ignored: 0 },
+        lastError: 'HTTP 401',
+      },
+    ],
+  };
+
+  const styleEl = existingStyle;
+  const store = { ...storeInit };
+  const sandbox = {
+    imports: {
+      vue: {
+        h,
+        ref: value => ({ value }),
+        computed: fn => ({ get value() { return fn(); } }),
+        watch: (sourceFn, cb) => { watchers.push({ sourceFn, cb }); },
+        onMounted: fn => mounted.push(fn),
+        onUnmounted: fn => unmounted.push(fn),
+        onActivated: () => {},
+        resolveComponent: name => name,
+      },
+      '@koishijs/client': {
+        store,
+        send: async (name, payload) => {
+          calls.push({ name, payload });
+          if (rpcHandlers[name]) return rpcHandlers[name](payload);
+          if (name === 'image-gallery/list') return defaultList;
+          if (name === 'image-gallery/update') return { ...defaultList.items[0], ...payload };
+          if (name === 'image-gallery/delete') return { deletedIds: payload.ids, deletedCount: payload.ids.length, freedBytes: 1 };
+          if (name === 'image-gallery/sync-action') return { count: 1, ok: true, targets: defaultList.syncTargets };
+          if (name === 'image-gallery/media-url') return { id: payload.id, mediaUrl: '/image-gallery/media/img1?exp=9999999999&sig=resigned', downloadUrl: '/dl' };
+          if (name === 'image-gallery/prune') return { deletedCount: 0, freedBytes: 0 };
+          if (name === 'image-gallery/image-data') return { id: payload.id, mime: 'image/png', filename: 'a.png', base64: 'iVBORw0KGgo=' };
+          return {};
+        },
+      },
+    },
+    localStorage: {
+      getItem: k => (localData.has(k) ? localData.get(k) : null),
+      setItem: (k, v) => localData.set(k, v),
+    },
+    URL: {
+      createObjectURL: () => `blob:mock-${++blobCount}`,
+      revokeObjectURL: url => revoked.push(url),
+    },
+    Blob,
+    Uint8Array,
+    atob,
+    navigator: {},
+    document: {
+      getElementById: () => styleEl || {},
+      head: { appendChild: () => {} },
+      createElement: () => ({ style: {}, setAttribute: () => {}, click: () => {}, remove: () => {}, select: () => {} }),
+      body: { appendChild: () => {} },
+    },
+    window: {
+      addEventListener: (name, fn) => keyListeners.set(name, fn),
+      removeEventListener: name => keyListeners.delete(name),
+    },
+    setTimeout,
+    clearTimeout,
+  };
+
+  vm.runInNewContext(source, sandbox, { filename: 'client/index.js' });
+  sandbox.activate({ page: def => pages.set(def.path, def) });
+  const page = pages.get('/image-gallery');
+  const render = page.component.setup();
+  for (const fn of mounted) await fn();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  return {
+    page,
+    render,
+    calls,
+    revoked,
+    store,
+    watchers,
+    keyListeners,
+    localData,
+    unmount: () => unmounted.forEach(fn => fn()),
+  };
+}
+
+test('registers /image-gallery page, shows sync failure panel and filterSummary, toggles favorite via click and F key, and uses inline delete confirmation', async () => {
+  const existingStyle = { textContent: '/* stale */' };
+  const { page, render, calls, keyListeners, localData, unmount } = await mountGallery({ existingStyle });
+  assert.equal(page.name, '图片画廊');
+  assert.equal(page.authority, 4);
+  assert.ok(existingStyle.textContent.includes('.ig-page'), 'ensureStyles updates stale style text');
+
+  const tree = render();
+  const fullText = textOf(tree);
+  assert.ok(fullText.includes('图片画廊'));
+  assert.ok(fullText.includes('我的站点'));
+  assert.ok(fullText.includes('仅群聊 · qq · 频道 group-a'));
+  assert.ok(fullText.includes('HTTP 401'));
+  assert.ok(nodesOf(tree).some(n => Array.isArray(n.props?.class) && n.props.class.includes('ig-badge')), 'uses theme-aware ig-badge pills');
+  assert.equal(nodesOf(tree).some(n => n.type === 'main'), false, 'avoids nested <main> inside k-layout');
+
+  // Toggle favorite-only filter pill button
+  const favFilterBtn = nodesOf(tree).find(n => n.type === 'button' && textOf(n).includes('仅看收藏'));
+  assert.ok(favFilterBtn);
+  favFilterBtn.props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls.some(c => c.name === 'image-gallery/list' && c.payload.favorite === true), true);
+  // Restore favorite-only filter
+  nodesOf(render()).find(n => n.type === 'button' && textOf(n).includes('仅看收藏')).props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  // Toggle fitMode & verify persisted preference
+  const fitBtn = nodesOf(tree).find(n => isBtn(n) && textOf(n).trim() === '完整原图');
+  assert.ok(fitBtn);
+  fitBtn.props.onClick();
+  assert.equal(JSON.parse(localData.get('koishi-image-gallery:prefs')).fitMode, 'contain');
+
+  // Toggle favorite on card
+  const favBtn = nodesOf(render()).find(n => n.type === 'button' && n.props.title === '收藏');
+  assert.ok(favBtn);
+  await favBtn.props.onClick({ stopPropagation: () => {} });
+  assert.equal(calls.some(c => c.name === 'image-gallery/update' && c.payload.favorite === true), true);
+
+  // Trigger image error -> auto re-sign media URL once
+  const cardImg = nodesOf(render()).find(n => n.type === 'img');
+  assert.ok(cardImg);
+  cardImg.props.onError();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls.some(c => c.name === 'image-gallery/media-url' && c.payload.id === 'img1'), true);
+  assert.match(nodesOf(render()).find(n => n.type === 'img').props.src, /sig=resigned/);
+
+  // Retry all failed from sync panel
+  const retryAllBtn = nodesOf(render()).find(n => isBtn(n) && textOf(n).includes('重试全部失败'));
+  assert.ok(retryAllBtn);
+  await retryAllBtn.props.onClick();
+  assert.equal(calls.some(c => c.name === 'image-gallery/sync-action' && c.payload.action === 'retry-all-failed'), true);
+
+  // Open lightbox & toggle favorite with F key
+  const thumbWrap = nodesOf(render()).find(n => n.props.class === 'ig-thumb-wrap');
+  thumbWrap.props.onClick();
+  const modalTree = render();
+  assert.ok(nodesOf(modalTree).some(n => n.props.role === 'dialog'));
+  assert.ok(textOf(modalTree).includes('1 / 1'));
+  const prevUpdates = calls.filter(c => c.name === 'image-gallery/update').length;
+  keyListeners.get('keydown')({ key: 'f', target: { tagName: 'div' } });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls.filter(c => c.name === 'image-gallery/update').length, prevUpdates + 1);
+
+  // Inline delete confirmation (not window.confirm)
+  const deleteBtn = nodesOf(render()).find(n => isBtn(n) && textOf(n).trim() === '删除图片');
+  deleteBtn.props.onClick();
+  const confirmBtn = nodesOf(render()).find(n => isBtn(n) && textOf(n).trim() === '确认删除');
+  assert.ok(confirmBtn);
+  await confirmBtn.props.onClick();
+  assert.equal(calls.some(c => c.name === 'image-gallery/delete' && c.payload.ids[0] === 'img1'), true);
+
+  unmount();
+});
+
+test('click tag filters list, stale concurrent responses are ignored, and empty filter state is distinct', async () => {
+  let reqCount = 0;
+  let resolveFirst;
+  const { render, calls, unmount } = await mountGallery({
+    rpcHandlers: {
+      'image-gallery/list': payload => {
+        reqCount += 1;
+        if (reqCount === 1) {
+          return {
+            items: [{
+              id: 't1', provider: 'chatgpt', source: 'chat', width: 10, height: 10, size: 10,
+              ext: 'png', mime: 'image/png', tags: ['portrait'], favorite: false, createdAt: Date.now(),
+              mediaUrl: '/m1', downloadUrl: '/d1', syncs: [],
+            }],
+            total: 1, page: 1, pageSize: 36, mediaMode: 'server',
+            facets: { providers: ['chatgpt'], sources: ['chat'], platforms: [], channels: [], tags: ['portrait'] },
+            stats: { totalImages: 1, totalBytes: 10, favoriteCount: 0, syncCounts: { pending: 0, synced: 0, failed: 0, ignored: 0 } },
+            syncTargets: [],
+          };
+        }
+        if (reqCount === 2) {
+          return new Promise(resolve => { resolveFirst = resolve; });
+        }
+        return {
+          items: [], total: 0, page: 1, pageSize: 36, mediaMode: 'server',
+          facets: { providers: ['chatgpt'], sources: ['chat'], platforms: [], channels: [], tags: ['portrait'] },
+          stats: { totalImages: 1, totalBytes: 10, favoriteCount: 0, syncCounts: { pending: 0, synced: 0, failed: 0, ignored: 0 } },
+          syncTargets: [],
+        };
+      },
+    },
+  });
+
+  // Click #portrait tag -> triggers req #2 (slow)
+  const tagBtn = nodesOf(render()).find(n => n.type === 'button' && textOf(n).trim() === '#portrait');
+  assert.ok(tagBtn);
+  tagBtn.props.onClick({ stopPropagation: () => {} });
+  // Trigger req #3 (fast empty result) via reset/refresh
+  const refreshBtn = nodesOf(render()).find(n => isBtn(n) && textOf(n).includes('刷新'));
+  await refreshBtn.props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(textOf(render()).includes('没有符合当前筛选条件的图片'));
+
+  // Now resolve stale req #2 with bogus item; UI must ignore it!
+  resolveFirst({
+    items: [{ id: 'stale-item', provider: 'stale', source: 'stale', width: 1, height: 1, size: 1, tags: [], favorite: false, createdAt: Date.now(), mediaUrl: '/s', syncs: [] }],
+    total: 1, page: 1, pageSize: 36, mediaMode: 'server',
+    facets: { providers: [], sources: [], platforms: [], channels: [], tags: [] },
+    stats: { totalImages: 1, totalBytes: 1, favoriteCount: 0, syncCounts: { pending: 0, synced: 0, failed: 0, ignored: 0 } },
+    syncTargets: [],
+  });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(textOf(render()).includes('stale'), false);
+  assert.equal(calls.some(c => c.name === 'image-gallery/list' && c.payload.tag === 'portrait'), true);
+  unmount();
+});
+
+test('falls back to RPC base64 blob URLs without server plugin and revokes blobs on unmount', async () => {
+  const { render, calls, revoked, unmount } = await mountGallery({
+    listResponse: {
+      items: [{
+        id: 'rpc1',
+        provider: 'gemini',
+        source: 'chat',
+        width: 16,
+        height: 16,
+        size: 100,
+        ext: 'png',
+        mime: 'image/png',
+        tags: [],
+        favorite: false,
+        createdAt: Date.now(),
+        mediaUrl: '',
+        downloadUrl: '',
+        syncs: [],
+      }],
+      total: 1,
+      page: 1,
+      pageSize: 36,
+      mediaMode: 'rpc',
+      facets: { providers: ['gemini'], sources: ['chat'], platforms: [], channels: [], tags: [] },
+      stats: { totalImages: 1, totalBytes: 100, favoriteCount: 0, syncCounts: { pending: 0, synced: 0, failed: 0, ignored: 0 } },
+      syncTargets: [],
+    },
+  });
+
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(calls.some(c => c.name === 'image-gallery/image-data' && c.payload.id === 'rpc1'), true);
+  const img = nodesOf(render()).find(n => n.type === 'img');
+  assert.ok(img);
+  assert.match(img.props.src, /^blob:mock-/);
+
+  unmount();
+  assert.equal(revoked.length, 1);
+  assert.equal(revoked[0], img.props.src);
+});

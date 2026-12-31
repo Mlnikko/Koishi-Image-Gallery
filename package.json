@@ -1,0 +1,75 @@
+{
+  "name": "koishi-plugin-image-gallery",
+  "version": "0.1.0",
+  "description": "Koishi 图片画廊插件：自动归档聊天与生图插件图片，提供控制台可视化画廊管理，并可选同步到外部画廊站点、Webhook 或本地目录。",
+  "main": "index.cjs",
+  "types": "index.d.ts",
+  "files": [
+    "index.cjs",
+    "index.d.ts",
+    "src",
+    "client/index.js",
+    "docs/changelog.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.cjs",
+    "check": "node scripts/check.cjs && npm test",
+    "check:package": "node scripts/check-package.cjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "koishi": "^4.18.0"
+  },
+  "devDependencies": {
+    "@koishijs/console": "5.30.11",
+    "@koishijs/plugin-database-memory": "3.7.0",
+    "@koishijs/plugin-http": "0.6.3",
+    "@koishijs/plugin-server": "3.2.9",
+    "@types/node": "22.20.8",
+    "koishi": "4.18.11",
+    "typescript": "6.0.3"
+  },
+  "keywords": [
+    "koishi",
+    "gallery",
+    "image",
+    "console",
+    "archive",
+    "webhook",
+    "chatgpt",
+    "gemini"
+  ],
+  "license": "MIT",
+  "author": "Mlnikko",
+  "homepage": "https://github.com/Mlnikko/Koishi-Image-Gallery#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mlnikko/Koishi-Image-Gallery.git"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
+  "koishi": {
+    "category": "image",
+    "description": {
+      "zh": "图片画廊：自动归档 ChatGPT/Gemini 等生成图片，提供控制台可视化预览与管理，并可选同步到外部画廊站点、通用 Webhook 或本地目录。"
+    },
+    "service": {
+      "required": [
+        "database"
+      ],
+      "implements": [
+        "imageGallery"
+      ],
+      "optional": [
+        "console",
+        "server",
+        "http"
+      ]
+    },
+    "preview": true
+  }
+}
