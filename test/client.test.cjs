@@ -15,10 +15,12 @@ const textOf = node => !node ? '' : typeof node === 'string' ? node : Array.isAr
   ? node.map(textOf).join(' ') : textOf(node.children);
 const isBtn = node => node && (node.type === 'button' || node.type === 'el-button');
 
-async function mountGallery({ listResponse, rpcHandlers = {}, storeInit = {}, existingStyle = null, prefs = {} } = {}) {
+async function mountGallery({ listResponse, rpcHandlers = {}, storeInit = {}, existingStyle = null, prefs = {}, koiShell = null, locationHref = '', fileReaderResult = 'data:image/png;base64,iVBORw0KGgo=' } = {}) {
   const pages = new Map();
   const mounted = [];
   const unmounted = [];
+  const activated = [];
+  const deactivated = [];
   const watchers = [];
   const calls = [];
   const revoked = [];
@@ -96,7 +98,8 @@ async function mountGallery({ listResponse, rpcHandlers = {}, storeInit = {}, ex
         watch: (sourceFn, cb) => { watchers.push({ sourceFn, cb }); },
         onMounted: fn => mounted.push(fn),
         onUnmounted: fn => unmounted.push(fn),
-        onActivated: () => {},
+        onActivated: fn => activated.push(fn),
+        onDeactivated: fn => deactivated.push(fn),
         resolveComponent: name => name,
       },
       '@koishijs/client': {
@@ -111,6 +114,7 @@ async function mountGallery({ listResponse, rpcHandlers = {}, storeInit = {}, ex
           if (name === 'image-gallery/media-url') return { id: payload.id, mediaUrl: '/image-gallery/media/img1?exp=9999999999&sig=resigned', downloadUrl: '/dl' };
           if (name === 'image-gallery/prune') return { deletedCount: 0, freedBytes: 0 };
           if (name === 'image-gallery/image-data') return { id: payload.id, mime: 'image/png', filename: 'a.png', base64: 'iVBORw0KGgo=' };
+          if (name === 'image-gallery/upload') return { deduplicated: false, image: { id: 'up1' } };
           return {};
         },
       },
@@ -126,6 +130,12 @@ async function mountGallery({ listResponse, rpcHandlers = {}, storeInit = {}, ex
     Blob,
     Uint8Array,
     atob,
+    FileReader: class MockFileReader {
+      readAsDataURL() {
+        this.result = fileReaderResult;
+        setTimeout(() => { this.onload?.(); }, 0);
+      }
+    },
     navigator: {},
     document: {
       getElementById: () => styleEl || {},
@@ -134,6 +144,8 @@ async function mountGallery({ listResponse, rpcHandlers = {}, storeInit = {}, ex
       body: { appendChild: () => {} },
     },
     window: {
+      __KOI_SHELL__: koiShell || undefined,
+      location: locationHref ? { href: locationHref } : undefined,
       addEventListener: (name, fn) => keyListeners.set(name, fn),
       removeEventListener: name => keyListeners.delete(name),
     },
@@ -156,6 +168,8 @@ async function mountGallery({ listResponse, rpcHandlers = {}, storeInit = {}, ex
     watchers,
     keyListeners,
     localData,
+    activate: () => activated.forEach(fn => fn()),
+    deactivate: () => deactivated.forEach(fn => fn()),
     unmount: () => unmounted.forEach(fn => fn()),
   };
 }
@@ -329,4 +343,98 @@ test('falls back to RPC base64 blob URLs without server plugin and revokes blobs
   unmount();
   assert.equal(revoked.length, 1);
   assert.equal(revoked[0], img.props.src);
+});
+
+test('shows upload guidance dialog in macOS Koishi Desktop shell and triggers file input in regular browsers', async () => {
+  const mac = await mountGallery({
+    koiShell: { agent: 'shellmac' },
+    locationHref: 'http://127.0.0.1:5140/image-gallery',
+  });
+  let inputClicks = 0;
+  const macInput = nodesOf(mac.render()).find(n => n.type === 'input' && n.props.type === 'file');
+  assert.ok(macInput && typeof macInput.props.ref === 'function');
+  macInput.props.ref({ click: () => { inputClicks += 1; } });
+
+  const macUploadBtn = nodesOf(mac.render()).find(n => isBtn(n) && textOf(n).trim() === '上传图片');
+  assert.ok(macUploadBtn);
+  macUploadBtn.props.onClick();
+  assert.equal(inputClicks, 0);
+
+  const dialogText = textOf(mac.render());
+  assert.ok(dialogText.includes('上传图片到画廊'));
+  assert.ok(dialogText.includes('⌘V'));
+  assert.ok(dialogText.includes('复制页面地址'));
+
+  mac.keyListeners.get('keydown')({ key: 'Escape', target: { tagName: 'div' } });
+  assert.equal(textOf(mac.render()).includes('上传图片到画廊'), false);
+  mac.unmount();
+
+  const browser = await mountGallery();
+  let browserClicks = 0;
+  const browserInput = nodesOf(browser.render()).find(n => n.type === 'input' && n.props.type === 'file');
+  browserInput.props.ref({ click: () => { browserClicks += 1; } });
+  const browserUploadBtn = nodesOf(browser.render()).find(n => isBtn(n) && textOf(n).trim() === '上传图片');
+  browserUploadBtn.props.onClick();
+  assert.equal(browserClicks, 1);
+  assert.equal(textOf(browser.render()).includes('上传图片到画廊'), false);
+  browser.unmount();
+});
+
+test('handles paste and drop image uploads from transfer items, ignores plain text paste, and pauses while deactivated', async () => {
+  const { render, calls, keyListeners, deactivate, activate, unmount } = await mountGallery({
+    koiShell: { agent: 'shellmac' },
+  });
+  const paste = keyListeners.get('paste');
+  assert.equal(typeof paste, 'function');
+
+  // Plain text paste must be ignored without preventDefault or upload.
+  let textPrevented = false;
+  paste({
+    preventDefault: () => { textPrevented = true; },
+    clipboardData: { items: [{ kind: 'string', type: 'text/plain', getAsFile: () => null }] },
+  });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(textPrevented, false);
+  assert.equal(calls.some(c => c.name === 'image-gallery/upload'), false);
+
+  // Deactivated page must ignore paste uploads.
+  deactivate();
+  let inactivePrevented = false;
+  paste({
+    preventDefault: () => { inactivePrevented = true; },
+    clipboardData: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => ({ type: 'image/png' }) }] },
+  });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(inactivePrevented, false);
+  assert.equal(calls.some(c => c.name === 'image-gallery/upload'), false);
+
+  // Active page handles image paste from clipboardData.items and reloads list.
+  activate();
+  const listBeforePaste = calls.filter(c => c.name === 'image-gallery/list').length;
+  let imgPrevented = false;
+  paste({
+    preventDefault: () => { imgPrevented = true; },
+    clipboardData: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => ({ type: 'image/png' }) }] },
+  });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(imgPrevented, true);
+  assert.equal(calls.filter(c => c.name === 'image-gallery/upload').length, 1);
+  assert.ok(calls.filter(c => c.name === 'image-gallery/list').length > listBeforePaste);
+
+  // Drop with dataTransfer.items (empty files list) also uploads.
+  const pageDiv = nodesOf(render()).find(n => Array.isArray(n.props?.class) && n.props.class.includes('ig-page'));
+  assert.ok(pageDiv);
+  pageDiv.props.onDrop({
+    preventDefault: () => {},
+    dataTransfer: {
+      files: [],
+      items: [{ kind: 'file', type: 'image/webp', getAsFile: () => ({ type: 'image/webp' }) }],
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(calls.filter(c => c.name === 'image-gallery/upload').length, 2);
+
+  unmount();
+  assert.equal(keyListeners.has('paste'), false);
+  assert.equal(keyListeners.has('keydown'), false);
 });

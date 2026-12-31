@@ -1,4 +1,4 @@
-import { h, ref, computed, watch, onMounted, onUnmounted, onActivated, resolveComponent } from 'vue';
+import { h, ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated, resolveComponent } from 'vue';
 import { send, store } from '@koishijs/client';
 
 const STYLE_ELEMENT_ID = 'image-gallery-styles';
@@ -375,6 +375,46 @@ const CSS_TEXT = `
   font-size: 11px; color: var(--ig-muted); text-align: center;
   padding-top: 4px;
 }
+.ig-upload-dialog {
+  width: min(460px, 100%);
+  padding: 20px;
+  border-radius: 12px;
+  background: var(--ig-surface);
+  color: var(--ig-text);
+  border: 1px solid var(--ig-border);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ig-upload-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ig-heading);
+}
+.ig-upload-dropzone {
+  padding: 26px 18px;
+  border: 1.5px dashed var(--ig-border);
+  border-radius: 10px;
+  background: var(--ig-inset);
+  color: var(--ig-text);
+  text-align: center;
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.ig-upload-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ig-muted);
+  line-height: 1.6;
+}
+.ig-upload-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 @media (max-width: 860px) {
   .ig-modal { grid-template-columns: 1fr; max-height: 92vh; overflow-y: auto; }
   .ig-modal-side { border-left: none; border-top: 1px solid var(--ig-border); max-height: none; }
@@ -471,6 +511,39 @@ function fileToBase64(file) {
     reader.onerror = () => reject(new Error('读取本地文件失败'));
     reader.readAsDataURL(file);
   });
+}
+
+function isMacKoishiShell() {
+  return typeof window !== 'undefined' && window.__KOI_SHELL__?.agent === 'shellmac';
+}
+
+function hasTransferFiles(dt) {
+  if (!dt) return false;
+  if (dt.files?.length > 0) return true;
+  const types = dt.types;
+  if (!types) return false;
+  if (typeof types.includes === 'function' && types.includes('Files')) return true;
+  if (typeof types.contains === 'function' && types.contains('Files')) return true;
+  try {
+    return [...types].includes('Files');
+  } catch {
+    return false;
+  }
+}
+
+function extractTransferImages(dt) {
+  if (!dt) return [];
+  if (dt.files?.length > 0) {
+    return [...dt.files].filter(f => f && (!f.type || f.type.startsWith('image/')));
+  }
+  const files = [];
+  for (const item of dt.items || []) {
+    if (!item || item.kind !== 'file') continue;
+    if (item.type && !item.type.startsWith('image/')) continue;
+    const file = typeof item.getAsFile === 'function' ? item.getAsFile() : null;
+    if (file && (!file.type || file.type.startsWith('image/'))) files.push(file);
+  }
+  return files;
 }
 
 function triggerDownloadUrl(url, filename) {
@@ -588,12 +661,14 @@ const ImageGalleryPage = {
     const tagInput = ref('');
     const captionDraft = ref('');
     const activeDeleteConfirm = ref(false);
+    const uploadDialogOpen = ref(false);
 
     const fileInputRef = ref(null);
     let searchTimer;
     let noticeTimer;
     let listRequestSeq = 0;
     let dragDepth = 0;
+    let pageActive = true;
     let disposed = false;
 
     const activeIndex = computed(() => items.value.findIndex(item => item.id === activeId.value));
@@ -811,19 +886,27 @@ const ImageGalleryPage = {
     }
 
     function triggerFilePick() {
+      if (isMacKoishiShell()) {
+        uploadDialogOpen.value = true;
+        return;
+      }
       const input = fileInputRef.value;
-      if (input && typeof input.click === 'function') input.click();
+      if (input && typeof input.click === 'function') {
+        input.click();
+        return;
+      }
+      uploadDialogOpen.value = true;
     }
 
     function onDragEnter(event) {
-      if (!event?.dataTransfer?.types?.includes?.('Files')) return;
+      if (!hasTransferFiles(event?.dataTransfer)) return;
       event.preventDefault();
       dragDepth += 1;
       isDragOver.value = true;
     }
 
     function onDragOver(event) {
-      if (!event?.dataTransfer?.types?.includes?.('Files')) return;
+      if (!hasTransferFiles(event?.dataTransfer)) return;
       event.preventDefault();
     }
 
@@ -836,8 +919,18 @@ const ImageGalleryPage = {
       event.preventDefault();
       dragDepth = 0;
       isDragOver.value = false;
-      const files = event?.dataTransfer?.files;
-      if (files?.length) void handleUploadFiles(files);
+      uploadDialogOpen.value = false;
+      const files = extractTransferImages(event?.dataTransfer);
+      if (files.length) void handleUploadFiles(files);
+    }
+
+    function onPaste(event) {
+      if (!pageActive || disposed) return;
+      const files = extractTransferImages(event?.clipboardData);
+      if (!files.length) return;
+      event?.preventDefault?.();
+      uploadDialogOpen.value = false;
+      void handleUploadFiles(files);
     }
 
     async function toggleFavorite(item, event) {
@@ -1001,6 +1094,11 @@ const ImageGalleryPage = {
     }
 
     const onKeydown = event => {
+      if (!pageActive || disposed) return;
+      if (event.key === 'Escape' && !activeId.value && uploadDialogOpen.value) {
+        uploadDialogOpen.value = false;
+        return;
+      }
       if (!activeId.value) return;
       const tag = event.target?.tagName?.toLowerCase?.() || '';
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
@@ -1020,22 +1118,36 @@ const ImageGalleryPage = {
     });
 
     onMounted(() => {
+      pageActive = true;
       ensureStyles();
-      if (typeof window !== 'undefined') window.addEventListener('keydown', onKeydown);
+      if (typeof window !== 'undefined') {
+        window.addEventListener('keydown', onKeydown);
+        window.addEventListener('paste', onPaste);
+      }
       void loadList(1);
     });
     onActivated(() => {
+      pageActive = true;
       ensureStyles();
       const stale = Date.now() - lastLoadedAt.value > ACTIVATED_STALE_MS;
       if (!loading.value && (!items.value.length || hasNewUpdate.value || stale)) {
         void loadList(page.value);
       }
     });
+    onDeactivated(() => {
+      pageActive = false;
+      dragDepth = 0;
+      isDragOver.value = false;
+    });
     onUnmounted(() => {
       disposed = true;
+      pageActive = false;
       clearTimeout(searchTimer);
       clearTimeout(noticeTimer);
-      if (typeof window !== 'undefined') window.removeEventListener('keydown', onKeydown);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('keydown', onKeydown);
+        window.removeEventListener('paste', onPaste);
+      }
       revokeAllRpcUrls();
     });
 
@@ -1417,6 +1529,26 @@ const ImageGalleryPage = {
       ]);
     };
 
+    const renderUploadDialog = () => {
+      if (!uploadDialogOpen.value) return null;
+      const pageUrl = typeof window !== 'undefined' ? window.location?.href || '' : '';
+      return h('div', {
+        class: 'ig-modal-backdrop',
+        onClick: event => { if (event.target === event.currentTarget) uploadDialogOpen.value = false; },
+      }, [
+        h('div', { class: 'ig-upload-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '上传图片到画廊' }, [
+          h('h2', { class: 'ig-upload-title' }, '上传图片到画廊'),
+          h('div', { class: 'ig-upload-dropzone' }, '将图片从访达拖到此处，或截图后按 ⌘V / Ctrl+V 粘贴上传'),
+          h('p', { class: 'ig-upload-hint' },
+            'macOS 版 Koishi 桌面端内置 WebView 不支持系统文件选择框。你可以直接拖入或粘贴图片，也可以复制页面地址在浏览器打开选文件。'),
+          h('div', { class: 'ig-upload-footer' }, [
+            pageUrl && uiBtn('复制页面地址', () => handleCopy(pageUrl, '页面地址'), { size: 'small' }),
+            uiBtn('关闭', () => { uploadDialogOpen.value = false; }, { type: 'primary', size: 'small' }),
+          ]),
+        ]),
+      ]);
+    };
+
     const renderEmpty = () => {
       if (loading.value) {
         return h('section', { class: 'ig-empty' }, [h('span', '正在加载画廊…')]);
@@ -1428,7 +1560,7 @@ const ImageGalleryPage = {
         ]);
       }
       return h('section', { class: 'ig-empty' }, [
-        h('span', '画廊还是空的。启用 chatgpt-bridge 生成图片后会自动归档到这里，也可以点击或拖入图片上传。'),
+        h('span', '画廊还是空的。启用 chatgpt-bridge 生成图片后会自动归档到这里，也可以点击、拖入或按 ⌘V 粘贴图片上传。'),
         uiBtn('上传图片', triggerFilePick, { type: 'primary', size: 'small', loading: uploading.value }),
       ]);
     };
@@ -1458,7 +1590,7 @@ const ImageGalleryPage = {
             onDrop,
           }, [
             h('input', {
-              ref: fileInputRef,
+              ref: node => { fileInputRef.value = node; },
               type: 'file',
               accept: 'image/png,image/jpeg,image/webp,image/gif',
               multiple: true,
@@ -1506,6 +1638,7 @@ const ImageGalleryPage = {
               uiBtn('下一页', () => loadList(page.value + 1), { disabled: page.value >= totalPages.value || loading.value, size: 'small' }),
             ]),
             renderLightbox(),
+            renderUploadDialog(),
           ]),
         }),
       });
