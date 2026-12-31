@@ -88,9 +88,21 @@ function sha256Hex(value) {
   return createHash('sha256').update(String(value)).digest('hex');
 }
 
+function targetField(raw, key) {
+  if (raw && raw[key] !== undefined) return raw[key];
+  return raw?.advanced?.[key];
+}
+
+function targetString(raw, key) {
+  if (typeof raw?.[key] === 'string' && raw[key].trim()) return raw[key].trim();
+  if (typeof raw?.advanced?.[key] === 'string' && raw.advanced[key].trim()) return raw.advanced[key].trim();
+  return '';
+}
+
 function stableTargetId(raw, fallbackSeed) {
-  if (typeof raw.id === 'string' && raw.id.trim()) {
-    const cleaned = raw.id.trim().replace(/[^a-z0-9_-]/gi, '-').replace(/-+/g, '-').slice(0, 48);
+  const rawId = targetString(raw, 'id');
+  if (rawId) {
+    const cleaned = rawId.replace(/[^a-z0-9_-]/gi, '-').replace(/-+/g, '-').slice(0, 48);
     if (cleaned && SAFE_TARGET_ID_RE.test(cleaned)) return cleaned;
   }
   const type = typeof raw.type === 'string' ? raw.type : 'target';
@@ -157,11 +169,11 @@ function redactErrorMessage(error, target) {
 }
 
 function buildFilter(raw, defaults = {}) {
-  const explicitProviders = normalizeStringList(raw.providers);
-  const explicitPlatforms = normalizeStringList(raw.platforms);
-  const explicitChannels = normalizeStringList(raw.channels);
-  const explicitSources = normalizeStringList(raw.sources);
-  const explicitScope = normalizeScope(raw.scope);
+  const explicitProviders = normalizeStringList(targetField(raw, 'providers'));
+  const explicitPlatforms = normalizeStringList(targetField(raw, 'platforms'));
+  const explicitChannels = normalizeStringList(targetField(raw, 'channels'));
+  const explicitSources = normalizeStringList(targetField(raw, 'sources'));
+  const explicitScope = normalizeScope(targetString(raw, 'scope'));
   return {
     scope: explicitScope ?? defaults.scope ?? 'all',
     providers: explicitProviders.length ? explicitProviders : (defaults.providers || []),
@@ -172,9 +184,8 @@ function buildFilter(raw, defaults = {}) {
 }
 
 function compileKoishiGalleryTarget(raw, baseDir, index) {
-  const legacyRoot = typeof raw.legacyDataDir === 'string' && raw.legacyDataDir.trim()
-    ? path.resolve(baseDir, raw.legacyDataDir.trim())
-    : '';
+  const legacyDirRaw = targetString(raw, 'legacyDataDir');
+  const legacyRoot = legacyDirRaw ? path.resolve(baseDir, legacyDirRaw) : '';
   let urlRaw = typeof raw.url === 'string' ? raw.url.trim() : '';
   let groupId = typeof raw.groupId === 'string' ? raw.groupId.trim() : '';
   let key = typeof raw.key === 'string' ? raw.key.trim() : '';
@@ -216,7 +227,7 @@ function compileKoishiGalleryTarget(raw, baseDir, index) {
 
   const seed = `${parsedUrl.href}:${groupId}`;
   const id = stableTargetId(raw, seed);
-  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : `Koishi 画廊 (${groupId})`;
+  const name = targetString(raw, 'name') || `Koishi 画廊 (${groupId})`;
   const scopeHash = sha256Hex(JSON.stringify([parsedUrl.href, groupId]));
   const legacyOutboxDir = legacyRoot ? path.join(legacyRoot, 'gallery-outbox', scopeHash) : '';
 
@@ -250,7 +261,7 @@ function compileWebhookTarget(raw, _baseDir, index) {
   } catch {
     throw Object.assign(new Error('Webhook 地址无效'), { seed: `webhook:${index}` });
   }
-  const allowInsecureHttp = Boolean(raw.allowInsecureHttp);
+  const allowInsecureHttp = Boolean(targetField(raw, 'allowInsecureHttp'));
   if (parsedUrl.username || parsedUrl.password) {
     throw Object.assign(new Error('Webhook 地址不应包含内嵌凭据'), { seed: `${parsedUrl.origin}:${index}` });
   }
@@ -258,16 +269,19 @@ function compileWebhookTarget(raw, _baseDir, index) {
     throw Object.assign(new Error('Webhook 地址必须使用 HTTPS（内网 HTTP 需开启 allowInsecureHttp）'), { seed: `${parsedUrl.origin}:${index}` });
   }
 
-  const method = raw.method === 'PUT' ? 'PUT' : 'POST';
+  const method = targetField(raw, 'method') === 'PUT' ? 'PUT' : 'POST';
   const bodyFormat = raw.bodyFormat === 'binary' ? 'binary' : 'multipart';
-  const authHeader = typeof raw.authHeader === 'string' && raw.authHeader.trim() ? raw.authHeader.trim() : 'Authorization';
+  const authHeader = targetString(raw, 'authHeader') || 'Authorization';
   const authValue = typeof raw.authValue === 'string' ? raw.authValue.trim() : '';
   if (authValue && (!HEADER_NAME_RE.test(authHeader) || /[\r\n]/.test(authValue))) {
     throw Object.assign(new Error('Webhook 鉴权请求头格式无效'), { seed: parsedUrl.href });
   }
   const extraHeaders = {};
-  if (raw.extraHeaders && typeof raw.extraHeaders === 'object' && !Array.isArray(raw.extraHeaders)) {
-    for (const [headerName, value] of Object.entries(raw.extraHeaders)) {
+  const rawHeaders = raw.extraHeaders && typeof raw.extraHeaders === 'object' && !Array.isArray(raw.extraHeaders) && Object.keys(raw.extraHeaders).length
+    ? raw.extraHeaders
+    : raw.advanced?.extraHeaders;
+  if (rawHeaders && typeof rawHeaders === 'object' && !Array.isArray(rawHeaders)) {
+    for (const [headerName, value] of Object.entries(rawHeaders)) {
       if (!HEADER_NAME_RE.test(headerName)) {
         throw Object.assign(new Error(`附加请求头名称无效：${headerName}`), { seed: parsedUrl.href });
       }
@@ -278,10 +292,10 @@ function compileWebhookTarget(raw, _baseDir, index) {
       if (value.trim()) extraHeaders[headerName] = value;
     }
   }
-  const urlJsonPath = typeof raw.urlJsonPath === 'string' && raw.urlJsonPath.trim() ? raw.urlJsonPath.trim() : 'url';
+  const urlJsonPath = targetString(raw, 'urlJsonPath') || 'url';
   const seed = `${parsedUrl.origin}${parsedUrl.pathname}:${method}:${bodyFormat}`;
   const id = stableTargetId(raw, seed);
-  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : `Webhook (${parsedUrl.host})`;
+  const name = targetString(raw, 'name') || `Webhook (${parsedUrl.host})`;
 
   return {
     id,
@@ -312,7 +326,7 @@ function compileLocalDirTarget(raw, baseDir, index) {
   const layout = VALID_LAYOUTS.has(raw.layout) ? raw.layout : 'date-channel';
   const seed = `${dir}:${layout}`;
   const id = stableTargetId(raw, seed);
-  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : `本地目录 (${path.basename(dir) || dir})`;
+  const name = targetString(raw, 'name') || `本地目录 (${path.basename(dir) || dir})`;
 
   return {
     id,
@@ -345,7 +359,7 @@ function compileTargets(rawTargets, baseDir, logger) {
       else throw Object.assign(new Error(`未知同步目标类型：${type}`), { seed: `${type}:${i}` });
     } catch (error) {
       const id = stableTargetId(raw, error.seed || `${type}:${i}`);
-      const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : `${type} #${i + 1}`;
+      const name = targetString(raw, 'name') || `${type} #${i + 1}`;
       const configError = String(error?.message || error || '同步目标配置无效');
       target = {
         id,

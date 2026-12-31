@@ -149,3 +149,60 @@ test('plugin captures ChatGPT and Gemini images from group and direct chats, res
   const fetched = await app.imageGallery.get(manual.image.id);
   assert.equal(fetched.source, 'manual-test');
 });
+
+test('config schema collapses advanced sections and normalizes both new and legacy shapes', () => {
+  const { Config, normalizeConfig } = require('../src/config.cjs');
+  const defaults = Config({});
+  assert.equal(defaults.authority, 4);
+  assert.equal(defaults.savePrompt, true);
+  assert.equal(defaults.retentionDays, 0);
+  assert.equal(defaults.maxStorageMb, 0);
+  assert.deepEqual(defaults.syncTargets, []);
+  assert.equal(defaults.advanced.dataDir, 'data/image-gallery');
+  assert.equal(defaults.advanced.pageSize, 36);
+
+  const schemaJson = Config.toJSON();
+  const collapsedAdvanced = Object.values(schemaJson.refs).filter(
+    node => node.type === 'object' && node.meta?.collapse === true && node.dict && ('dataDir' in node.dict || 'legacyDataDir' in node.dict || 'extraHeaders' in node.dict || 'scope' in node.dict),
+  );
+  // Top-level advanced + koishi-gallery/webhook/local-dir advanced blocks
+  assert.equal(collapsedAdvanced.length, 4);
+
+  const next = normalizeConfig({
+    authority: 2,
+    savePrompt: false,
+    retentionDays: 30,
+    maxStorageMb: 500,
+    advanced: {
+      dataDir: 'custom-gallery',
+      maxImageSizeMb: 12,
+      deduplicate: false,
+      protectFavorites: false,
+      subscribeBridge: false,
+      captureProviders: ['gemini'],
+      pageSize: 60,
+    },
+  }, '/app');
+  assert.equal(next.console.authority, 2);
+  assert.equal(next.console.pageSize, 60);
+  assert.equal(next.capture.savePrompt, false);
+  assert.equal(next.capture.subscribeBridge, false);
+  assert.deepEqual(next.capture.providers, ['gemini']);
+  assert.equal(next.deduplicate, false);
+  assert.equal(next.protectFavorites, false);
+  assert.equal(next.maxImageSizeMb, 12);
+  assert.equal(next.dataDir, path.resolve('/app', 'custom-gallery'));
+
+  const legacy = normalizeConfig({
+    dataDir: 'legacy-dir',
+    capture: { subscribeBridge: false, providers: ['chatgpt'], savePrompt: false },
+    console: { authority: 3, pageSize: 48 },
+    advanced: { dataDir: 'ignored-by-legacy', captureProviders: ['gemini'], pageSize: 24 },
+  }, '/app');
+  assert.equal(legacy.dataDir, path.resolve('/app', 'legacy-dir'));
+  assert.equal(legacy.capture.subscribeBridge, false);
+  assert.deepEqual(legacy.capture.providers, ['chatgpt']);
+  assert.equal(legacy.capture.savePrompt, false);
+  assert.equal(legacy.console.authority, 3);
+  assert.equal(legacy.console.pageSize, 48);
+});

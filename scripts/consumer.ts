@@ -10,15 +10,16 @@ export const inject = ['imageGallery'];
 
 export function buildConfig(): Config {
   return {
-    dataDir: 'data/image-gallery',
-    capture: {
+    authority: 4,
+    savePrompt: true,
+    advanced: {
+      dataDir: 'data/image-gallery',
       subscribeBridge: true,
-      providers: [],
-      savePrompt: true,
+      captureProviders: [],
     },
     syncTargets: [
-      { type: 'koishi-gallery', legacyDataDir: 'data/chatgpt-bridge' },
-      { type: 'webhook', url: 'https://example.com/upload', bodyFormat: 'multipart' },
+      { type: 'koishi-gallery', advanced: { legacyDataDir: 'data/chatgpt-bridge' } },
+      { type: 'webhook', url: 'https://example.com/upload', bodyFormat: 'multipart', advanced: { method: 'POST' } },
       { type: 'local-dir', dir: 'exports', layout: 'date-channel', writeMetadata: true },
     ],
   };

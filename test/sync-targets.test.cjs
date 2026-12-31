@@ -386,3 +386,66 @@ test('createHttpRequester reuses Koishi ctx.http hooks and falls back to fetch w
   assert.equal(res2.status, 201);
   assert.equal(seen[1].url, '/fallback');
 });
+
+test('compileTargets reads collapsed advanced target fields and preserves anti-leak default on empty scope', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'image-gallery-adv-'));
+  try {
+    const legacyDir = path.join(dir, 'legacy');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    const url = 'https://gallery.invalid/api/koishi/publish';
+    const key = 'koishi_' + 'e'.repeat(64);
+    fs.writeFileSync(path.join(legacyDir, 'gallery-upload.json'), JSON.stringify({ url, groupId: 'group-77', key }));
+
+    const targets = compileTargets([
+      {
+        type: 'koishi-gallery',
+        advanced: { name: '群画廊', scope: '', legacyDataDir: 'legacy' },
+      },
+      {
+        type: 'webhook',
+        url: 'http://127.0.0.1:8080/hook',
+        authValue: 'Bearer tok',
+        bodyFormat: 'binary',
+        advanced: {
+          name: '内网 Hook',
+          method: 'PUT',
+          authHeader: 'X-Auth',
+          urlJsonPath: 'data.link',
+          allowInsecureHttp: true,
+          extraHeaders: { 'X-Env': 'dev' },
+          providers: ['gemini'],
+        },
+      },
+      {
+        type: 'local-dir',
+        dir: 'out',
+        advanced: { name: 'NAS', id: 'nas-custom', scope: 'direct' },
+      },
+    ], dir);
+
+    assert.equal(targets[0].enabled, true);
+    assert.equal(targets[0].name, '群画廊');
+    assert.deepEqual(targets[0].filter, {
+      scope: 'group',
+      providers: [],
+      platforms: ['qq'],
+      channels: ['group-77'],
+      sources: [],
+    });
+
+    assert.equal(targets[1].enabled, true);
+    assert.equal(targets[1].name, '内网 Hook');
+    assert.equal(targets[1].method, 'PUT');
+    assert.equal(targets[1].authHeader, 'X-Auth');
+    assert.equal(targets[1].urlJsonPath, 'data.link');
+    assert.equal(targets[1].allowInsecureHttp, true);
+    assert.deepEqual(targets[1].extraHeaders, { 'X-Env': 'dev' });
+    assert.deepEqual(targets[1].filter.providers, ['gemini']);
+
+    assert.equal(targets[2].id, 'nas-custom');
+    assert.equal(targets[2].name, 'NAS');
+    assert.equal(targets[2].filter.scope, 'direct');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

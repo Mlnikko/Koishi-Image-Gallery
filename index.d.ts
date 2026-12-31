@@ -8,11 +8,28 @@ export type LocalDirLayout = 'flat' | 'date' | 'channel' | 'date-channel';
 export type SyncStatus = 'pending' | 'synced' | 'failed' | 'ignored';
 
 export interface SyncFilterConfig {
-  scope?: GalleryScope;
+  scope?: GalleryScope | '';
   providers?: string[];
   platforms?: string[];
   channels?: string[];
   sources?: string[];
+}
+
+export interface SyncTargetAdvancedConfig extends SyncFilterConfig {
+  id?: string;
+  name?: string;
+}
+
+export interface KoishiGalleryAdvancedConfig extends SyncTargetAdvancedConfig {
+  legacyDataDir?: string;
+}
+
+export interface WebhookAdvancedConfig extends SyncTargetAdvancedConfig {
+  method?: 'POST' | 'PUT';
+  authHeader?: string;
+  urlJsonPath?: string;
+  allowInsecureHttp?: boolean;
+  extraHeaders?: Record<string, string>;
 }
 
 export interface KoishiGalleryTargetConfig extends SyncFilterConfig {
@@ -24,6 +41,7 @@ export interface KoishiGalleryTargetConfig extends SyncFilterConfig {
   groupId?: string;
   key?: string;
   legacyDataDir?: string;
+  advanced?: KoishiGalleryAdvancedConfig;
 }
 
 export interface WebhookTargetConfig extends SyncFilterConfig {
@@ -39,6 +57,7 @@ export interface WebhookTargetConfig extends SyncFilterConfig {
   authValue?: string;
   extraHeaders?: Record<string, string>;
   urlJsonPath?: string;
+  advanced?: WebhookAdvancedConfig;
 }
 
 export interface LocalDirTargetConfig extends SyncFilterConfig {
@@ -49,6 +68,7 @@ export interface LocalDirTargetConfig extends SyncFilterConfig {
   dir: string;
   layout?: LocalDirLayout;
   writeMetadata?: boolean;
+  advanced?: SyncTargetAdvancedConfig;
 }
 
 export type SyncTargetConfig =
@@ -67,16 +87,30 @@ export interface ConsoleConfig {
   pageSize?: number;
 }
 
-export interface Config {
+export interface GalleryAdvancedConfig {
   dataDir?: string;
   maxImageSizeMb?: number;
   deduplicate?: boolean;
+  protectFavorites?: boolean;
+  subscribeBridge?: boolean;
+  captureProviders?: string[];
+  pageSize?: number;
+}
+
+export interface Config {
+  authority?: number;
+  savePrompt?: boolean;
   retentionDays?: number;
   maxStorageMb?: number;
+  syncTargets?: SyncTargetConfig[];
+  advanced?: GalleryAdvancedConfig;
+  // Backward-compatible flat fields for programmatic callers and legacy YAML.
+  dataDir?: string;
+  maxImageSizeMb?: number;
+  deduplicate?: boolean;
   protectFavorites?: boolean;
   capture?: CaptureConfig;
   console?: ConsoleConfig;
-  syncTargets?: SyncTargetConfig[];
 }
 
 export const Config: Schema<Config>;

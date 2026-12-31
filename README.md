@@ -11,7 +11,7 @@
   - 使用 Minato 字段投影降低统计、清理与同步摘要查询开销；
   - 暴露 `ctx.imageGallery` 服务供其他插件直接入库与查询。
 - **隐私与鉴权安全**：不暴露公开静态图片目录；有 `@koishijs/plugin-server` 时通过 Console RPC 签发窗口分桶短期 HMAC 签名 URL（支持 `ETag`/`304` 浏览器缓存与 `?download=1` 附件下载，页面久置过期自动重签恢复），无 `server` 时自动降级 RPC base64 预览。
-- **控制台高效管理**（`/image-gallery`）：自适应深浅色主题、人像友好裁剪与完整原图切换、三档网格密度（本地持久化）、多维筛选与点击 `#tag` 筛选、上传按钮与拖拽入库、灯箱快捷键（`←`/`→` 切换、`F` 收藏、`Esc` 关闭）及手动清理过期图片。
+- **控制台高效管理**（`/image-gallery`）：自适应深浅色主题、人像友好裁剪与完整原图切换、三档网格密度（本地持久化）、多维筛选与点击 `#tag` 筛选、上传按钮与拖拽/粘贴上传（`⌘V` / `Ctrl+V`；macOS Koishi 桌面端自动弹出拖放/粘贴引导）、灯箱快捷键（`←`/`→` 切换、`F` 收藏、`Esc` 关闭）及手动清理过期图片。
 - **可选多目标外部同步**：每个同步目标可独立配置过滤规则（例如本地全量留存，外部只推指定 QQ 群）：
   - `koishi-gallery`：完全兼容 `/api/koishi/publish` 协议，支持从 `legacyDataDir` 读取旧版 `gallery-upload.json` 并无损导入 `gallery-outbox/`。
   - `webhook`：通用 HTTP/HTTPS 推送（支持 `multipart` 和 `binary`、自定义鉴权头、JSON URL 提取路径）。
@@ -34,20 +34,22 @@
 
 ## 外部同步配置示例
 
+插件配置页默认只展示常用核心项（`基础设置` 4 项与 `外部同步`）；存储路径、单图上限、去重、采集微调及各同步目标的名称/过滤范围/请求细节均收纳在默认折叠的 `advanced` 区块中（运行时同时兼容旧版平铺字段）。
+
 ### 1. 兼容 Koishi 画廊站点（含旧版 `group-gallery` 迁移）
 
-> **防泄露默认值**：`koishi-gallery` 目标若未显式设置 `scope` / `platforms` / `channels`，会自动限定为 `scope: 'group'`、`platforms: ['qq']`、`channels: [groupId]`，避免把私聊或其他群的图片推到外部站点。
+> **防泄露默认值**：`koishi-gallery` 目标若未显式设置 `scope` / `platforms` / `channels`（默认留空跟随目标默认策略），会自动限定为 `scope: 'group'`、`platforms: ['qq']`、`channels: [groupId]`，避免把私聊或其他群的图片推到外部站点。
 
 ```yaml
 plugins:
   image-gallery:
-    dataDir: data/image-gallery
     syncTargets:
       - type: koishi-gallery
-        name: 我的 GPT 画廊
-        legacyDataDir: data/chatgpt-bridge
-        # 若 url / groupId / key 三项同时留空，自动读取 <legacyDataDir>/gallery-upload.json
-        # 并无损迁移 <legacyDataDir>/gallery-outbox/ 中的遗留待传图片
+        advanced:
+          name: 我的 GPT 画廊
+          legacyDataDir: data/chatgpt-bridge
+          # 若 url / groupId / key 三项同时留空，自动读取 <legacyDataDir>/gallery-upload.json
+          # 并无损迁移 <legacyDataDir>/gallery-outbox/ 中的遗留待传图片
 ```
 
 停用旧版 `group-gallery` 后启用 `image-gallery` 即可无缝接管。
@@ -59,13 +61,14 @@ plugins:
   image-gallery:
     syncTargets:
       - type: webhook
-        name: 自建图床
         url: https://gallery.example.com/upload
-        method: POST
-        bodyFormat: multipart # 或 binary
-        authHeader: Authorization
         authValue: Bearer your-token
-        urlJsonPath: data.url # 从 2xx JSON 响应中提取远程 URL
+        bodyFormat: multipart # 或 binary
+        advanced:
+          name: 自建图床
+          method: POST
+          authHeader: Authorization
+          urlJsonPath: data.url # 从 2xx JSON 响应中提取远程 URL
 ```
 
 - `multipart` 请求包含：`file`（图片文件）与 `metadata`（JSON 字符串，含 `id`、`sha256`、`provider`、`source`、`platform`、`channelId`、`prompt`、`caption`、`tags`、`createdAt` 等）。
@@ -105,10 +108,11 @@ plugins:
   image-gallery:
     syncTargets:
       - type: local-dir
-        name: NAS 归档
         dir: /path/to/nas/ai-images
         layout: date-channel # flat | date | channel | date-channel
         writeMetadata: true
+        advanced:
+          name: NAS 归档
 ```
 
 ## 扩展服务 `ctx.imageGallery`
