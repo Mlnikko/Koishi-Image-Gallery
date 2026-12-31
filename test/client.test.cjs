@@ -115,6 +115,27 @@ async function mountGallery({ listResponse, rpcHandlers = {}, storeInit = {}, ex
           if (name === 'image-gallery/prune') return { deletedCount: 0, freedBytes: 0 };
           if (name === 'image-gallery/image-data') return { id: payload.id, mime: 'image/png', filename: 'a.png', base64: 'iVBORw0KGgo=' };
           if (name === 'image-gallery/upload') return { deduplicated: false, image: { id: 'up1' } };
+          if (name === 'image-gallery/export-local') {
+            return {
+              exportedCount: payload?.ids?.length || 1,
+              skippedCount: 0,
+              totalBytes: 204800,
+              exportDir: '/Users/test/Downloads/koishi-image-gallery',
+              filePath: payload?.single ? '/Users/test/Downloads/koishi-image-gallery/image-gallery-img1.png' : '',
+              destinationMode: 'downloads',
+              truncated: false,
+            };
+          }
+          if (name === 'image-gallery/export-zip') {
+            return {
+              mode: 'url',
+              downloadUrl: '/image-gallery/export/mock-token',
+              filename: 'image-gallery-test.zip',
+              count: payload?.ids?.length || 1,
+              totalBytes: 204800,
+              truncated: false,
+            };
+          }
           return {};
         },
       },
@@ -437,4 +458,54 @@ test('handles paste and drop image uploads from transfer items, ignores plain te
   unmount();
   assert.equal(keyListeners.has('paste'), false);
   assert.equal(keyListeners.has('keydown'), false);
+});
+
+test('routes single download and batch export to local export RPC on macOS Koishi Desktop and ZIP download in browsers', async t => {
+  const mac = await mountGallery({ koiShell: { agent: 'shellmac' } });
+  t.after(() => mac.unmount());
+  const cardDlBtn = nodesOf(mac.render()).find(n => n.type === 'button' && n.props.title === '下载原图');
+  assert.ok(cardDlBtn);
+  await cardDlBtn.props.onClick({ stopPropagation: () => {} });
+  assert.equal(
+    mac.calls.some(c => c.name === 'image-gallery/export-local' && c.payload.single === true && c.payload.ids[0] === 'img1'),
+    true,
+  );
+  assert.equal(
+    nodesOf(mac.render()).some(n => n.type === 'el-alert' && String(n.props.title || '').includes('已保存到本机')),
+    true,
+  );
+  assert.ok(textOf(mac.render()).includes('复制路径'));
+
+  // Enter batch mode -> adaptive "导出全部到本地 (1)" button
+  nodesOf(mac.render()).find(n => isBtn(n) && textOf(n).trim() === '批量操作').props.onClick();
+  const exportAllBtn = nodesOf(mac.render()).find(n => isBtn(n) && textOf(n).includes('导出全部到本地 (1)'));
+  assert.ok(exportAllBtn);
+  await exportAllBtn.props.onClick();
+  assert.equal(
+    mac.calls.some(c => c.name === 'image-gallery/export-local' && !c.payload.ids && !c.payload.single),
+    true,
+  );
+
+  // Select card -> adaptive "导出到本地 (1)" button
+  nodesOf(mac.render()).find(n => isBtn(n) && textOf(n).trim() === '全选当前页').props.onClick();
+  const exportSelBtn = nodesOf(mac.render()).find(n => isBtn(n) && textOf(n).includes('导出到本地 (1)'));
+  assert.ok(exportSelBtn);
+  await exportSelBtn.props.onClick();
+  assert.equal(
+    mac.calls.some(c => c.name === 'image-gallery/export-local' && Array.isArray(c.payload.ids) && c.payload.ids[0] === 'img1'),
+    true,
+  );
+
+  // Regular browser batch mode shows ZIP download and local export
+  const browser = await mountGallery();
+  t.after(() => browser.unmount());
+  nodesOf(browser.render()).find(n => isBtn(n) && textOf(n).trim() === '批量操作').props.onClick();
+  const zipBtn = nodesOf(browser.render()).find(n => isBtn(n) && textOf(n).includes('打包下载全部 (1)'));
+  assert.ok(zipBtn);
+  await zipBtn.props.onClick();
+  assert.equal(browser.calls.some(c => c.name === 'image-gallery/export-zip'), true);
+  assert.equal(
+    nodesOf(browser.render()).some(n => n.type === 'el-alert' && String(n.props.title || '').includes('已开始打包下载')),
+    true,
+  );
 });

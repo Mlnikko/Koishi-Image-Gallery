@@ -2,8 +2,19 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHmac, randomBytes, timingSafeEqual } = require('node:crypto');
+const {
+  safeDownloadFilename,
+  buildStoreZip,
+  formatBatchDirName,
+  exportImagesToLocal,
+} = require('./export.cjs');
 
 const MEDIA_ROUTE_PREFIX = '/image-gallery/media/';
+const EXPORT_ROUTE_PREFIX = '/image-gallery/export/';
+const EXPORT_TICKET_TTL_MS = 60 * 1000;
+const EXPORT_MAX_TICKETS = 16;
+const EXPORT_MAX_ZIP_SERVER_BYTES = 200 * 1024 * 1024;
+const EXPORT_MAX_ZIP_RPC_BYTES = 40 * 1024 * 1024;
 
 function consoleEntry(packageRoot, baseDir) {
   const installed = path.join(baseDir, 'node_modules', 'koishi-plugin-image-gallery');
@@ -64,12 +75,6 @@ function createMediaSigner({ tokenTtlSec = 600, secret = randomBytes(32), now = 
   return { signMediaUrl, verify };
 }
 
-function safeDownloadFilename(image) {
-  const ext = (image.ext || 'png').replace(/[^a-z0-9]/gi, '') || 'png';
-  const id = (image.id || 'image').replace(/[^a-z0-9_-]/gi, '') || 'image';
-  return `image-gallery-${id}.${ext}`;
-}
-
 function disposeHandle(handle) {
   if (typeof handle === 'function') handle();
   else if (typeof handle?.dispose === 'function') handle.dispose();
@@ -86,14 +91,83 @@ function registerConsole(ctx, {
 }) {
   const signer = createMediaSigner({ tokenTtlSec: config.console.tokenTtlSec, now });
   const authority = config.console.authority;
+  const exportTickets = new Map();
   let serverActive = false;
   let notifyUpdate = () => {};
+
+  function pruneExportTickets() {
+    const current = now();
+    for (const [token, ticket] of exportTickets) {
+      if (ticket.exp <= current) exportTickets.delete(token);
+    }
+    while (exportTickets.size >= EXPORT_MAX_TICKETS) {
+      const oldest = exportTickets.keys().next().value;
+      if (!oldest) break;
+      exportTickets.delete(oldest);
+    }
+  }
+
+  function readZipEntries(images, maxBytes) {
+    const entries = [];
+    let bytesSoFar = 0;
+    for (const image of images) {
+      let bytes;
+      try {
+        bytes = storage.readFileBytes(image);
+      } catch {
+        continue;
+      }
+      bytesSoFar += bytes.length;
+      if (bytesSoFar > maxBytes) {
+        return { error: 'exceeded', bytesSoFar };
+      }
+      entries.push({ name: safeDownloadFilename(image), data: bytes });
+    }
+    return { entries, bytesSoFar };
+  }
 
   const serverDispose = ctx.inject?.(['server'], scope => {
     const server = scope.server;
     if (typeof server?.get !== 'function') return;
     serverActive = true;
     scope.on?.('dispose', () => { serverActive = false; });
+
+    server.get('/image-gallery/export/:token', async koaCtx => {
+      const token = String(koaCtx.params?.token || '');
+      const ticket = exportTickets.get(token);
+      if (!ticket || ticket.exp <= now()) {
+        if (ticket) exportTickets.delete(token);
+        koaCtx.status = 403;
+        koaCtx.body = 'Forbidden';
+        return;
+      }
+      await ensureReady();
+      const { images } = await storage.resolveImages({ ids: ticket.imageIds, maxCount: 500 });
+      if (!images.length) {
+        koaCtx.status = 404;
+        koaCtx.body = 'Not Found';
+        return;
+      }
+      const packed = readZipEntries(images, EXPORT_MAX_ZIP_SERVER_BYTES);
+      if (packed.error === 'exceeded') {
+        koaCtx.status = 413;
+        koaCtx.body = 'Export size exceeds 200 MB limit';
+        return;
+      }
+      if (!packed.entries.length) {
+        koaCtx.status = 404;
+        koaCtx.body = 'Not Found';
+        return;
+      }
+      const zip = buildStoreZip(packed.entries, { now });
+      koaCtx.status = 200;
+      koaCtx.set('Content-Type', 'application/zip');
+      koaCtx.set('Content-Length', String(zip.length));
+      koaCtx.set('Cache-Control', 'no-store');
+      koaCtx.set('X-Content-Type-Options', 'nosniff');
+      koaCtx.set('Content-Disposition', `attachment; filename="${ticket.filename}"`);
+      koaCtx.body = zip;
+    });
 
     server.get('/image-gallery/media/:id', async koaCtx => {
       const imageId = String(koaCtx.params?.id || '');
@@ -296,6 +370,74 @@ function registerConsole(ctx, {
       return result;
     }, access);
 
+    addConsoleListener(scope, 'image-gallery/export-local', async payload => {
+      await ensureReady();
+      const ids = Array.isArray(payload?.ids) ? payload.ids : undefined;
+      const filter = payload?.filter && typeof payload.filter === 'object' ? payload.filter : {};
+      const single = Boolean(payload?.single);
+      const destination = payload?.destination === 'data' ? 'data' : 'downloads';
+      const { images, truncated } = await storage.resolveImages({ ids, filter, maxCount: single ? 1 : 2000 });
+      if (!images.length) throw new Error('没有可导出的图片');
+      const result = exportImagesToLocal({
+        images,
+        storage,
+        dataDir: storage.dataDir,
+        destination,
+        single,
+        now,
+      });
+      if (result.exportedCount === 0) throw new Error('图片文件缺失或不可读，未能导出');
+      return { ...result, truncated };
+    }, access);
+
+    addConsoleListener(scope, 'image-gallery/export-zip', async payload => {
+      await ensureReady();
+      const ids = Array.isArray(payload?.ids) ? payload.ids : undefined;
+      const filter = payload?.filter && typeof payload.filter === 'object' ? payload.filter : {};
+      const { images, truncated } = await storage.resolveImages({ ids, filter, maxCount: 500 });
+      if (!images.length) throw new Error('没有可导出的图片');
+      const totalBytes = images.reduce((sum, img) => sum + (img.size || 0), 0);
+      const stamp = formatBatchDirName(now()).replace(/^export-/, '');
+      const filename = `image-gallery-${stamp}.zip`;
+      if (serverActive) {
+        if (totalBytes > EXPORT_MAX_ZIP_SERVER_BYTES) {
+          throw new Error('导出体积超过 200 MB 上限，请缩小筛选范围或改用「导出到本机」');
+        }
+        pruneExportTickets();
+        const token = randomBytes(24).toString('base64url');
+        exportTickets.set(token, {
+          imageIds: images.map(img => img.id),
+          filename,
+          exp: now() + EXPORT_TICKET_TTL_MS,
+        });
+        return {
+          mode: 'url',
+          downloadUrl: `${EXPORT_ROUTE_PREFIX}${encodeURIComponent(token)}`,
+          filename,
+          count: images.length,
+          totalBytes,
+          truncated,
+        };
+      }
+      if (totalBytes > EXPORT_MAX_ZIP_RPC_BYTES) {
+        throw new Error('当前未启用 server 插件，打包下载上限为 40 MB，请缩小筛选范围或改用「导出到本机」');
+      }
+      const packed = readZipEntries(images, EXPORT_MAX_ZIP_RPC_BYTES);
+      if (packed.error === 'exceeded') {
+        throw new Error('当前未启用 server 插件，打包下载上限为 40 MB，请缩小筛选范围或改用「导出到本机」');
+      }
+      if (!packed.entries.length) throw new Error('图片文件缺失或不可读，未能导出');
+      const zip = buildStoreZip(packed.entries, { now });
+      return {
+        mode: 'base64',
+        base64: zip.toString('base64'),
+        filename,
+        count: packed.entries.length,
+        totalBytes: packed.bytesSoFar,
+        truncated,
+      };
+    }, access);
+
     addConsoleListener(scope, 'image-gallery/sync-action', async payload => {
       await ensureReady();
       const action = payload?.action;
@@ -336,6 +478,7 @@ function registerConsole(ctx, {
     notifyChange: () => notifyUpdate(),
     isServerActive: () => serverActive,
     dispose() {
+      exportTickets.clear();
       disposeHandle(serverDispose);
       disposeHandle(consoleDispose);
     },
@@ -344,6 +487,7 @@ function registerConsole(ctx, {
 
 module.exports = {
   MEDIA_ROUTE_PREFIX,
+  EXPORT_ROUTE_PREFIX,
   createMediaSigner,
   registerConsole,
   consoleEntry,

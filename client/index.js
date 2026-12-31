@@ -612,9 +612,11 @@ const ImageGalleryPage = {
     const initialPrefs = loadPrefs();
     const loading = ref(false);
     const uploading = ref(false);
+    const exporting = ref(false);
     const isDragOver = ref(false);
     const error = ref('');
     const notice = ref('');
+    const noticeAction = ref(null);
     const items = ref([]);
     const total = ref(0);
     const page = ref(1);
@@ -697,14 +699,33 @@ const ImageGalleryPage = {
       return count;
     });
 
-    function showNotice(message) {
+    function showNotice(message, action = null) {
       notice.value = message;
+      noticeAction.value = action;
       clearTimeout(noticeTimer);
       if (message) {
         noticeTimer = setTimeout(() => {
-          if (!disposed) notice.value = '';
-        }, NOTICE_AUTO_HIDE_MS);
+          if (!disposed) {
+            notice.value = '';
+            noticeAction.value = null;
+          }
+        }, action ? 8000 : NOTICE_AUTO_HIDE_MS);
       }
+    }
+
+    function currentFilterQuery() {
+      return {
+        search: search.value.trim(),
+        provider: filterProvider.value,
+        source: filterSource.value,
+        scope: filterScope.value === 'all' ? '' : filterScope.value,
+        channelId: filterChannel.value,
+        tag: filterTag.value,
+        since: computeSince(filterTimeRange.value),
+        syncStatus: filterSyncStatus.value,
+        favorite: favoriteOnly.value ? true : undefined,
+        sort: sort.value,
+      };
     }
 
     function updatePrefs(patch) {
@@ -778,16 +799,7 @@ const ImageGalleryPage = {
         const res = await send('image-gallery/list', {
           page: targetPage,
           pageSize: pageSize.value,
-          search: search.value.trim(),
-          provider: filterProvider.value,
-          source: filterSource.value,
-          scope: filterScope.value === 'all' ? '' : filterScope.value,
-          channelId: filterChannel.value,
-          tag: filterTag.value,
-          since: computeSince(filterTimeRange.value),
-          syncStatus: filterSyncStatus.value,
-          favorite: favoriteOnly.value ? true : undefined,
-          sort: sort.value,
+          ...currentFilterQuery(),
         });
         if (disposed || reqId !== listRequestSeq) return;
         items.value = Array.isArray(res.items) ? res.items : [];
@@ -1001,8 +1013,67 @@ const ImageGalleryPage = {
       }
     }
 
+    async function exportLocal(ids = [], { single = false } = {}) {
+      if (exporting.value) return;
+      exporting.value = true;
+      error.value = '';
+      try {
+        const hasIds = Array.isArray(ids) && ids.length > 0;
+        const res = await send('image-gallery/export-local', {
+          ...(hasIds ? { ids } : { filter: currentFilterQuery() }),
+          destination: 'downloads',
+          ...(single ? { single: true } : {}),
+        });
+        const savedPath = (single && res?.filePath) ? res.filePath : (res?.exportDir || '');
+        const notes = [];
+        if (res?.destinationMode === 'data-fallback') notes.push('下载目录无写入权限，已改为保存到实例数据目录');
+        if (res?.skippedCount > 0) notes.push(`跳过 ${res.skippedCount} 张`);
+        if (res?.truncated) notes.push('已按单次上限截取');
+        const suffix = notes.length ? `（${notes.join('，')}）` : '';
+        const text = single
+          ? `已保存到本机：${savedPath}${suffix}`
+          : `已导出 ${res?.exportedCount || 0} 张图片到本机目录：${savedPath}${suffix}`;
+        showNotice(text, savedPath ? {
+          label: '复制路径',
+          onClick: () => { void handleCopy(savedPath, '路径'); },
+        } : null);
+      } catch (cause) {
+        error.value = formatError(cause);
+      } finally {
+        exporting.value = false;
+      }
+    }
+
+    async function exportZip(ids = []) {
+      if (exporting.value) return;
+      exporting.value = true;
+      error.value = '';
+      try {
+        const hasIds = Array.isArray(ids) && ids.length > 0;
+        const res = await send('image-gallery/export-zip', hasIds ? { ids } : { filter: currentFilterQuery() });
+        if (res?.mode === 'url' && res.downloadUrl) {
+          triggerDownloadUrl(res.downloadUrl, res.filename || 'image-gallery.zip');
+        } else if (res?.mode === 'base64' && res.base64) {
+          const blob = base64ToBlob(res.base64, 'application/zip');
+          const url = URL.createObjectURL(blob);
+          triggerDownloadUrl(url, res.filename || 'image-gallery.zip');
+          setTimeout(() => { try { URL.revokeObjectURL(url); } catch {} }, 60000);
+        }
+        showNotice(`已开始打包下载 ${res?.count || 0} 张图片${res?.truncated ? '（已按上限截取）' : ''}。`);
+      } catch (cause) {
+        error.value = formatError(cause);
+      } finally {
+        exporting.value = false;
+      }
+    }
+
     async function downloadImage(item, event) {
       event?.stopPropagation?.();
+      if (!item) return;
+      if (isMacKoishiShell()) {
+        await exportLocal([item.id], { single: true });
+        return;
+      }
       if (mediaMode.value === 'server' && item.downloadUrl) {
         triggerDownloadUrl(item.downloadUrl, `image-gallery-${item.id}.${item.ext || 'png'}`);
         return;
@@ -1300,13 +1371,38 @@ const ImageGalleryPage = {
 
     const renderBatchBar = () => {
       if (!batchMode.value && !selectedIds.value.length) return null;
+      const selectedCount = selectedIds.value.length;
+      const exportDisabled = exporting.value || (selectedCount === 0 && total.value === 0);
+      const localLabel = selectedCount > 0
+        ? `导出到本地 (${selectedCount})`
+        : `导出全部到本地 (${total.value})`;
+      const zipLabel = selectedCount > 0
+        ? `打包下载 (${selectedCount})`
+        : `打包下载全部 (${total.value})`;
       return h('section', { class: 'ig-batch' }, [
         h('div', { class: 'ig-batch-group' }, [
-          h('strong', `已选 ${selectedIds.value.length} 张`),
+          h('strong', `已选 ${selectedCount} 张`),
           uiBtn('全选当前页', toggleSelectPage, { size: 'small' }),
           uiBtn('清空选择', () => { selectedIds.value = []; confirmDeleteIds.value = []; }, { size: 'small' }),
         ]),
         h('div', { class: 'ig-batch-group' }, [
+          isMacKoishiShell()
+            ? uiBtn(exporting.value ? '导出中…' : localLabel, () => exportLocal(selectedIds.value), {
+              type: 'primary',
+              size: 'small',
+              disabled: exportDisabled,
+              loading: exporting.value,
+            })
+            : uiBtn(exporting.value ? '打包中…' : zipLabel, () => exportZip(selectedIds.value), {
+              type: 'primary',
+              size: 'small',
+              disabled: exportDisabled,
+              loading: exporting.value,
+            }),
+          !isMacKoishiShell() && uiBtn(exporting.value ? '导出中…' : localLabel, () => exportLocal(selectedIds.value), {
+            size: 'small',
+            disabled: exportDisabled,
+          }),
           enabledTargets.value.length > 0 && h('select', {
             class: 'ig-select',
             value: batchTargetId.value,
@@ -1576,7 +1672,13 @@ const ImageGalleryPage = {
             uiBtn('取消', () => { confirmDeleteIds.value = []; }, { size: 'small' }),
           ],
         }),
-        notice.value && uiAlert('success', notice.value, { closable: true, onClose: () => { notice.value = ''; } }),
+        notice.value && uiAlert('success', notice.value, {
+          closable: true,
+          onClose: () => { notice.value = ''; noticeAction.value = null; },
+          actions: noticeAction.value
+            ? [uiBtn(noticeAction.value.label, noticeAction.value.onClick, { size: 'small' })]
+            : undefined,
+        }),
         error.value && uiAlert('error', error.value, { closable: true, onClose: () => { error.value = ''; } }),
       ].filter(Boolean);
 

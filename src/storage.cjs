@@ -281,12 +281,7 @@ class GalleryStorage {
     return map;
   }
 
-  async list(query = {}) {
-    const defaultPageSize = this.config.console?.pageSize || 36;
-    const page = Math.max(1, Math.trunc(Number(query.page) || 1));
-    const pageSize = Math.min(120, Math.max(1, Math.trunc(Number(query.pageSize) || defaultPageSize)));
-    const allImages = (await this.database.get(IMAGE_TABLE, {})).map(toImageRecord);
-    const allSyncs = (await this.database.get(SYNC_TABLE, {})).map(toSyncRecord);
+  _queryFilteredImages(allImages, allSyncs, query = {}) {
     const syncsByImage = new Map();
     for (const sync of allSyncs) {
       if (!syncsByImage.has(sync.imageId)) syncsByImage.set(sync.imageId, []);
@@ -352,6 +347,35 @@ class GalleryStorage {
       if (sort === 'largest') return b.size - a.size || b.createdAt - a.createdAt;
       return b.createdAt - a.createdAt || b.id.localeCompare(a.id);
     });
+
+    return { filtered, syncsByImage, facets, stats };
+  }
+
+  async resolveImages({ ids, filter = {}, maxCount = 500 } = {}) {
+    const limit = Math.max(1, Math.trunc(Number(maxCount) || 500));
+    if (Array.isArray(ids) && ids.length) {
+      const uniqueIds = [...new Set(ids.filter(id => typeof id === 'string' && id.trim()).map(id => id.trim()))];
+      if (!uniqueIds.length) return { images: [], totalMatched: 0, truncated: false };
+      const rows = (await this.database.get(IMAGE_TABLE, { id: { $in: uniqueIds } }))
+        .map(toImageRecord)
+        .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
+      const images = rows.slice(0, limit);
+      return { images, totalMatched: rows.length, truncated: rows.length > images.length };
+    }
+    const allImages = (await this.database.get(IMAGE_TABLE, {})).map(toImageRecord);
+    const allSyncs = (await this.database.get(SYNC_TABLE, {})).map(toSyncRecord);
+    const { filtered } = this._queryFilteredImages(allImages, allSyncs, filter);
+    const images = filtered.slice(0, limit);
+    return { images, totalMatched: filtered.length, truncated: filtered.length > images.length };
+  }
+
+  async list(query = {}) {
+    const defaultPageSize = this.config.console?.pageSize || 36;
+    const page = Math.max(1, Math.trunc(Number(query.page) || 1));
+    const pageSize = Math.min(120, Math.max(1, Math.trunc(Number(query.pageSize) || defaultPageSize)));
+    const allImages = (await this.database.get(IMAGE_TABLE, {})).map(toImageRecord);
+    const allSyncs = (await this.database.get(SYNC_TABLE, {})).map(toSyncRecord);
+    const { filtered, syncsByImage, facets, stats } = this._queryFilteredImages(allImages, allSyncs, query);
 
     const total = filtered.length;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
