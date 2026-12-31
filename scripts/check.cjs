@@ -36,7 +36,7 @@ function checkTypes(targetDir = root) {
   const ts = require('typescript');
   const pkg = require('../package.json');
   const local = targetDir === root;
-  const source = path.join(root, 'test/fixtures/gallery-consumer.ts');
+  const source = path.join(__dirname, 'consumer.ts');
   const file = local ? source : path.join(targetDir, 'consumer.ts');
   if (!local) fs.copyFileSync(source, file);
   const options = {
